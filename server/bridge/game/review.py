@@ -8,6 +8,7 @@ from endplay.types import Deal, Denom, Player
 from ..bidding.engine import BiddingEngine
 from ..bidding.partscore import Score
 from ..core.auction import Auction, Contract
+from ..bots.reasons import review_reason
 from ..core.cards import SEATS, Hand, partner, rank_value, same_side
 
 _DENOM = {"S": Denom.spades, "H": Denom.hearts, "D": Denom.diamonds, "C": Denom.clubs,
@@ -67,6 +68,12 @@ def play_review(hands: dict[str, Hand], contract: Contract,
             "best": best_cards if best > got else [],
             "role": "declarer" if same_side(seat, contract.declarer) else "defence",
         })
+        try:  # the reason is extra: never let it stop a review
+            why = review_reason(hands, play, i, contract.strain, dummy) if best > got else None
+        except Exception:  # noqa: BLE001
+            why = None
+        if why:  # a winner an opponent ruffed
+            cards[-1]["why"] = why
     _given_back(cards, contract.declarer)
     _gave_back_later(cards, contract.declarer)
     # tricks declarer can take with best play from the opening lead on

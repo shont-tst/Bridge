@@ -37,8 +37,9 @@ from .load import SAMPLE_EVERY, Load, machine, suggest_limit, timings as load_ti
 from .push import Push
 from .social import Social
 from .stats import history_from_facts, stats_from_facts
-from .feedback import Feedback
+from .feedback import Feedback, clean_device, clean_report
 from .puzzles import KINDS, Puzzles
+from .game import rules
 from . import backfill, offline, recheck, site
 from .connector import Connector, OAuthError
 from .store import open_store
@@ -76,8 +77,8 @@ async def lifespan(_app):
     sampler = asyncio.create_task(load.run(table_counts))
     # the speed check after each start and daily, for the Load tab's history
     speeds = asyncio.create_task(speed_check.daily()) if os.environ.get("BRIDGE_SPEED_DAILY", "1") != "0" else None
-    # saved boards from before the second table get one, once, in the background (backfill.py)
-    second = asyncio.create_task(backfill.run(accounts)) if os.environ.get("BRIDGE_SECOND_BACKFILL", "1") != "0" else None
+    # saved boards from before the second table, Why lines or Needs a guess get them, once, in the background
+    second = asyncio.create_task(backfill.run_all(accounts))
     # after a change of the bidding rules, saved boards' reviews are checked against them once (recheck.py)
     rules = asyncio.create_task(recheck.run(accounts)) if os.environ.get("BRIDGE_RULES_RECHECK", "1") != "0" else None
     yield
@@ -319,12 +320,24 @@ def save_table_defaults(body: dict = Body(...), authorization: str | None = Head
     return now
 
 
-def _new_room(request: Request, chosen: dict, user: dict | None) -> Room:
+PLAY_HERE = "play_here"  # the app plays this table's bots itself instead (web/src/offline.ts botsHere)
+
+
+def _nearly_full(in_use: int | None = None) -> bool:
+    """One table short of the Admin page's limit: a bot table from a device that can play its bots itself stays on that
+    device, so the last table is left for one with people (or a device that can't)."""
+    limit = admin.table_limit()
+    return limit >= 2 and (table_counts()[0] if in_use is None else in_use) >= limit - 1
+
+
+def _new_room(request: Request, chosen: dict, user: dict | None, can_play_here: bool = False) -> Room:
     # the Admin page's table limit: past it the tables in play would slow down, so wait for one to finish. The owner
     # can always start one.
     limit = admin.table_limit()
     in_use = table_counts()[0]
     load_timings.tables(in_use)
+    if can_play_here and _nearly_full(in_use):
+        raise HTTPException(503, PLAY_HERE)
     if in_use >= limit and not accounts.is_admin(user):
         load_timings.turned_away()
         alert_owner(f"Someone couldn't start a table: all {limit} are in use.", _origin(request).origin + "/")
@@ -340,7 +353,8 @@ def _new_room(request: Request, chosen: dict, user: dict | None) -> Room:
 def create_room(request: Request, body: dict | None = Body(None), authorization: str | None = Header(None)):
     body = body or {}
     chosen, user = _chosen_settings(body, authorization)
-    room = _new_room(request, chosen, user)
+    # a bot table from a device that could play it itself (`here`), for when the server is nearly full
+    room = _new_room(request, chosen, user, can_play_here=body.get("here") is True)
     if body.get("replay"):  # Play on from here, or Play this deal again, from a review (game/replay.py)
         try:
             room.start_replay(body["replay"])
@@ -372,6 +386,8 @@ def carry_back(body: dict = Body(...), authorization: str | None = Header(None))
         user = accounts.user_for(authorization.removeprefix("Bearer ").strip())
         if not user:
             raise HTTPException(401, "Please sign in again")
+    if body.get("here") is True and _nearly_full():  # it carries on on the device, which asks again later
+        raise HTTPException(503, PLAY_HERE)
     try:
         room = rooms.carry_back(snap, token, user["id"] if user else None)
     except TableClosed as exc:  # the app lets its copy go
@@ -474,7 +490,9 @@ def send_feedback(body: dict = Body(...), authorization: str | None = Header(Non
     try:
         about = None  # feedback from the table: the server adds the deal, auction and play itself
         b = body.get("bid") or body.get("card") or body.get("board")
-        if isinstance(b, dict):
+        if isinstance(body.get("report"), dict):  # from a table played on the phone, which the server has no copy of
+            about = clean_report(body["report"])
+        elif isinstance(b, dict):
             room = rooms.get(str(b.get("room", ""))[:12])
             if room is None:
                 raise ValueError("That table has ended")
@@ -482,7 +500,8 @@ def send_feedback(body: dict = Body(...), authorization: str | None = Header(Non
             about = (room.bid_report(board, int(b.get("index", -1))) if "bid" in body else
                      room.card_report(board, str(b.get("card", ""))[:2]) if "card" in body else room.board_report(board))
         feedback.add(str(body.get("text", "")), user["id"], name=user["name"], user_id=user["id"],
-                     version=str(body.get("version") or "")[:10] or None, about=about)
+                     version=str(body.get("version") or "")[:10] or None, about=about,
+                     device=clean_device(body.get("device")))
     except (TypeError, ValueError) as e:
         raise HTTPException(400, str(e))
     return {"ok": True}
@@ -638,11 +657,14 @@ def my_puzzles(authorization: str | None = Header(None)):
 @app.post("/api/puzzles/start")
 def start_puzzles(request: Request, body: dict | None = Body(None), authorization: str | None = Header(None)):
     """A table for Your mistakes, at the first puzzle waiting: the app joins it like any table. `kind` in the body
-    (puzzles.KINDS) practices only that kind; left out, every kind."""
+    (puzzles.KINDS) practices only that kind, `rule` (game/rules.py) only cards that broke that rule of thumb; left
+    out, every kind."""
     user = _signed_in(authorization)
     chosen, _ = _chosen_settings({}, authorization)
     kind = (body or {}).get("kind") if isinstance(body, dict) else None
-    queue = puzzles.queue(user["id"], kinds={kind} if kind in KINDS else None)
+    rule = (body or {}).get("rule") if isinstance(body, dict) else None
+    queue = puzzles.queue(user["id"], kinds={kind} if kind in KINDS else None,
+                          rule=rule if rule in rules.RULES else None)
     for pos, pid in enumerate(queue):
         spec = puzzles.spec(user["id"], pid)
         if spec:
@@ -673,6 +695,7 @@ def board(key: str, authorization: str | None = Header(None)):
     if not rec:
         raise HTTPException(404, "no such board")
     fill_split(rec)  # second tables played before the bidding and play shares were kept
+    rules.tag(rec)  # boards reviewed before rules of thumb were tagged: the review's Rule links
     # the auction with each call's meaning, as at the table, for the review's Auction pull-down
     if rec.get("calls") and rec.get("dealer"):
         try:
@@ -1058,6 +1081,21 @@ def lessons():
     return lesson_list()
 
 
+@app.get("/api/rules")
+def rules_list():
+    """Card play's rules of thumb, for Learn & practice (game/rules.py)."""
+    return rules.listing()
+
+
+@app.get("/api/rules/{rule_id}")
+def rule_page(rule_id: str):
+    """A rule of thumb's page, in a convention page's shape (one example situation) so the app shows it alike."""
+    out = rules.page(rule_id)
+    if not out:
+        raise HTTPException(404, "no such rule")
+    return out
+
+
 @app.get("/api/conventions/{conv_id}")
 def convention_page(conv_id: str):
     """A convention's page, or a lesson on part of the base system (same shape, so the app shows both alike)."""
@@ -1159,6 +1197,7 @@ async def play_ws(ws: WebSocket, code: str):
                     pass
         send.device = device
         send.carry = bool(hello.get("carry"))  # the app keeps the table to carry on offline (Room.carriable)
+        send.helper = bool(hello.get("helper"))  # works out its player's own hints, odds and second table (offload.py)
         me.connections.add(send)
         if user:
             await social.sit(user["id"], send, room.code)
@@ -1177,6 +1216,9 @@ async def play_ws(ws: WebSocket, code: str):
             if device and me and me.device != device:  # moved to another phone: this one can't play for them now
                 await send({"type": "moved", "to": me.device_name or "another device"})
                 break
+            if msg.get("type") == "work_done":  # this device's answer to a job it was handed (game/offload.py)
+                room.device_done(send, msg)
+                continue
             if msg.get("type") == "sync":  # the phone missed an update (see the pong): send the table as it is now
                 if me:
                     me.connections.add(send)

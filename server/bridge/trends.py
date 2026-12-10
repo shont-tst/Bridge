@@ -237,15 +237,15 @@ def mistakes(facts: list[dict], whose: str = "you", own_only: bool = False, exam
         if f["role"] not in ("declarer", "defender"):
             continue
         for k, cnt in (f.get("cards_by_kind") or {}).items() if whose == "you" else ():
-            by_kind.setdefault(k, {"cards": 0, "costly": 0, "tricks_lost": 0, "mistake": 0, "unlucky": 0,
+            by_kind.setdefault(k, {"cards": 0, "costly": 0, "tricks_lost": 0, "mistake": 0, "close": 0, "guess": 0, "unlucky": 0,
                                    "examples": []})["cards"] += cnt
         for x in f.get("costly") or []:
             if x["whose"] != whose or (own_only and x.get("asked")):
                 continue
             ex = _ref(f, trick=x["trick"], card=x["card"], tricks_lost=x["lost"], verdict=x["verdict"],
-                      better=x["best"], contract=_contract(f), **({"after": x["asked"]} if x.get("asked") else {}))
+                      better=x["best"], contract=_contract(f), **({"rule": x["rule"]} if x.get("rule") else {}), **({"after": x["asked"]} if x.get("asked") else {}))
             for group, key in ((by_role, f["role"]), (by_kind, x["kind"])):
-                row = group.setdefault(key, {"cards": 0, "costly": 0, "tricks_lost": 0, "mistake": 0, "unlucky": 0,
+                row = group.setdefault(key, {"cards": 0, "costly": 0, "tricks_lost": 0, "mistake": 0, "close": 0, "guess": 0, "unlucky": 0,
                                              "examples": []})
                 row["costly"] += 1
                 row["tricks_lost"] += x["lost"]

@@ -1,6 +1,6 @@
 # One container: builds the web client, then serves it and the game server on $PORT.
 # Base images are pinned to exact versions; Dependabot (.github/dependabot.yml) proposes updates weekly.
-FROM node:22.23.4-slim AS web
+FROM node:22.23.5-slim AS web
 WORKDIR /web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci

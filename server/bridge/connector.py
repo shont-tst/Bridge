@@ -153,12 +153,22 @@ BOARD_SECOND_FIELDS = {
     "bidding_imps": "the bidding's share of imps_for_you: both contracts scored as if played with every card seen",
     "play_imps": "the rest of imps_for_you: the card play at both tables",
     "second_table_imps": "IMPs against the second table (null until it has been played)",
+    "rule_of_thumb": "the card-play rule a mistake broke, when the cards show one applied (the app has a short page "
+                     "on each in Learn & practice)",
+    "better_bet_after_later_guess": "how often the better card works once the player's next decision is counted as "
+                                    "a guess they can't see through (only on cards marked needs a later guess)",
+    "why": "the app's reason a costly card cost the trick, as the player sees it in the review (only for a winner an "
+           "opponent ruffed, so most cards have none)",
 }
 # In the example boards that coaching_overview and mistake_patterns quote
 EXAMPLE_FIELDS = {
     "better": "the cards that would have lost nothing, double dummy",
     "after": "the help the player asked for right before choosing (a hint or an AI coach question)",
     "led": "the opening lead",
+    "rule": "the rule of thumb a mistake broke, when one fits (second_hand_low, third_hand_high, cover_honor, "
+            "draw_trumps, trumps_gone, keep_length, keep_winners, partners_winner)",
+    "close": "costly cards that were close calls: another card was better by only 10 to 24 points on the odds",
+    "guess": "costly cards whose better card worked only if the player guessed right at their next decision",
     "best": "the opening leads that would have lost nothing, double dummy",
     "holding": "the player's cards in the suit they led from",
     "against": "notrump or a suit contract",
@@ -173,8 +183,10 @@ PUZZLE_FIELDS = {
     "kinds": "the waiting puzzles by kind, as the player can pick them to practice: bidding (calls), suit and notrump "
              "(declarer play in that kind of contract), leads (opening leads) and defense (the rest of defense, in any "
              "contract)",
+    "rules": "the waiting card puzzles by the rule of thumb they broke (only those where one fits), as the player "
+             "can practice them from that rule's page",
     "tried": "puzzles answered at least once",
-    "right": "right answers so far (a card is right unless clearly worse on the odds than the best one; a call is "
+    "right": "right answers so far (a card is right unless 25 points or more worse on the odds than the best one; a call is "
              "right when it's the system's)",
     "wrong": "wrong answers so far (each brings that puzzle back in 3 days)",
     "done": "puzzles answered right twice, which then stop coming back",
@@ -194,7 +206,7 @@ TOOLS = [
      "description": "The board the player finished most recently: all four hands, the auction with what each call "
                     "meant in the app's system, the play trick by trick, the result, double-dummy par, and the "
                     "app's review (calls that differed from the system, cards that cost tricks, each marked "
-                    "mistake or unlucky with its odds), and the same deal at the second table. Use this first when "
+                    "mistake, close call, needs a later guess or unlucky with its odds), and the same deal at the second table. Use this first when "
                     "the player asks about 'that hand' or 'the last board'. " + SECOND_TABLE
                     + fields_text(BOARD_FIELDS),
      "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
@@ -260,7 +272,7 @@ TOOLS = [
                     "kind (opening lead, later lead, follow, ruff, discard), those involving trumps, and counting "
                     "checks (led a trump when the opponents had none, discarded a sure winner, ruffed partner's "
                     "winning trick). Rates are costly cards out of all cards of that kind the player chose; each "
-                    "card is marked mistake or unlucky where the odds are known. Examples carry board keys."
+                    "card is marked mistake, close, guess (needs a later guess) or unlucky where the odds are known. Examples carry board keys."
                     + fields_text(EXAMPLE_FIELDS),
      "inputSchema": {"type": "object", "properties": {
          "since": {"type": "string", "description": "First day, YYYY-MM-DD (Pacific time)"},
@@ -315,7 +327,11 @@ TOOLS = [
      "description": "The app's own Hint for the player's turn on the current board: the system's call, or the "
                     "strongest bot's card with how often it makes or beats the contract, judged only on what the "
                     "player can see. Counts as a hint, as if they had tapped Hint. Needs AI coaching during play "
-                    "and hints both allowed at the table.",
+                    "and hints both allowed at the table. Fields: why: the hint's reason as the app shows it, when "
+                    "one of its checks fits (an opponent who has shown out and would ruff, partner or dummy who can "
+                    "ruff, trumps still out, a finesse that scores when one opponent holds the honor, and on defense "
+                    "partner's lead or long suit or a trump lead against dummy's ruffs; for a call, a call the hand just misses and what it lacks); most hints "
+                    "have none, and it comes from the same layouts as the odds, never from hidden cards.",
      "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
      "annotations": {"readOnlyHint": True, "openWorldHint": False}},
     {"name": "my_stats",

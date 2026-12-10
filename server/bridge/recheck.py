@@ -23,7 +23,9 @@ from .game.review import bidding_review
 from .load import timings
 
 log = logging.getLogger("bridge.recheck")
-RULES = 1  # 2.72: compete in a known fit, bid a long suit again, double their game (bidding/conventions/general.py)
+RULES = 2  # 1 = 2.72: compete in a known fit, bid a long suit again, double their game (bidding/conventions/general.py)
+# 2: a penalty double is left in, not advanced as takeout (competitive.py); Blackwood asker places the contract
+#    after a double of the answer (slam.py)
 DONE = ("config", "cfg", "rules_recheck")
 PAUSE = 1.0  # seconds between boards that changed
 

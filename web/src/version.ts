@@ -3,11 +3,22 @@
 // in early iteration and changes only when the owner says so (then the minor starts again at 1). NEWS: one entry per day,
 // newest first, about the last 5 days, dated by the day it was published in Pacific time. Each entry lists the changes a player would notice in plain words, features
 // first and a bare "Bug fixes." (or "Bug and UI fixes.") last (don't spell out what was fixed or small UI tweaks).
-export const VERSION = "2.76";
+export const VERSION = "2.99";
 
 import { CHEAT_SHEET_HTML } from "./components/CheatSheet";
 
 export const NEWS: [string, string[]][] = [
+  ["December 3, 2026", [
+    "Bug and UI fixes.",
+  ]],
+  ["December 1, 2026", [
+    "<b>Faster play:</b> your phone or tablet now does its own hints and review when it's quicker than the server, and bots play wherever they're fastest. See Bots and hints under On this device.",
+    "Bug fixes.",
+  ]],
+  ["November 27, 2026", [
+    "<b>Fairer mistakes:</b> the review calls a card a Mistake only when another card was clearly the better bet. A smaller gap is a Close call, and a card that is better only if you guess right later says so. When a mistake breaks a rule of thumb, such as second hand low, the review links to a short page in Learn & practice where you can practice it.",
+    "<b>Hints say why:</b> when a simple reason fits, hints and the review explain it, such as an opponent who has shown out of a suit and would ruff it, trumps still to draw, a finesse that depends on one honor, or partner's suit on defense. A bidding hint may say why not a nearby call.",
+  ]],
   ["November 26, 2026", [
     "<b>Skip hand with a partner:</b> when you and a friend play against bots, either of you can skip a hand once the other agrees.",
   ]],

@@ -210,9 +210,12 @@ def _advancing_double(ctx: Ctx) -> bool:
     if not ctx.they_opened or len(ctx.calls) < 2:
         return False
     # partner's last call was X of their bid, RHO passed, I haven't bid since the opening
-    return (ctx.calls[-2] == (ctx.partner, "X") and ctx.calls[-1][1] == "P" and
+    if not (ctx.calls[-2] == (ctx.partner, "X") and ctx.calls[-1][1] == "P" and
             not any(is_bid(c) for c in ctx.my_calls) and
-            all(c in ("P", "X") for c in ctx.partner_calls) and len(s) >= 3)
+            all(c in ("P", "X") for c in ctx.partner_calls) and len(s) >= 3):
+        return False
+    # a penalty double (of their slam, say, or of an artificial Blackwood answer) is left in, not taken out
+    return not ctx.engine.explain(ctx.auction, len(ctx.calls) - 2).text.startswith("Penalty")
 
 
 def _advance_choice(ev: Eval, ctx: Ctx) -> str:

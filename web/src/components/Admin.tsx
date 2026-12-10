@@ -565,7 +565,7 @@ function SpeedHistory({ checks }: { checks: Speed[] }) {
       </p>
       <p className="small muted-on-felt">
         The same bot work each time (the strongest bots play a first trick), so lower is faster. It runs a few minutes after
-        each restart, every day at 4 AM Pacific, and when a phone checks whether Play locally would be slower. Busy tables
+        each restart, every day at 4 AM Pacific, and when a phone checks its own speed. Busy tables
         slow it down, so each bar is that day's quickest.
       </p>
     </>

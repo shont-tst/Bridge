@@ -30,8 +30,9 @@ from ..load import timings
 from ..solver import BOT, HINT, WARM, Job, job as solver_job
 from ..tutorial import bidding_deal
 from .analysis import dd_summary
-from .odds import MAX_CARDS as MAX_ODDS_CARDS, add_odds, odds_ahead
-from .second import add_split, second_table
+from .odds import MAX_CARDS as MAX_ODDS_CARDS, add_odds, layout_tricks, odds_ahead
+from . import offload
+from .second import add_split, rescore, second_table
 from .replay import RETIRE, at_spot, build as build_replay, card_facts, check as check_replay, judge_call, judge_card
 from .review import asked_marks, bidding_review, board_review, solve_undone, take_back_note, undone_review
 from .table import BIDDING, DONE, PLAYING, Table, card_hint_first, card_hint_more
@@ -143,6 +144,27 @@ def averages_ahead(engine, hands: dict[str, Hand], dealer: str, calls: list[str]
     return out
 
 
+def review_odds(review: dict, engine, hands: dict[str, Hand], dealer: str, vulnerability: str, calls: list[str],
+                contract, play: list, people: set[str], score, below: dict | None, ready: dict, bids: dict | None,
+                seed: float) -> dict:
+    """The review's odds for costly cards and its averages for calls off the system, filled in after the board at the
+    solver's lowest urgency, using what was worked out during the board (`ready`, `bids`). Gives back the review. On
+    its own, not a Room method, so the app's offline engine can hand it to its helper (bridge/local.py) and the
+    phone's game isn't held up for the seconds it takes."""
+    rng = random.Random(seed)
+    try:
+        add_odds(review, engine, hands, dealer, vulnerability, calls, contract, play, people,
+                 random.Random(rng.random()), ready=ready)
+    except Exception as exc:  # odds are a bonus; never break the review over them
+        review["odds_error"] = str(exc)
+    try:  # was each call off the system a good bet: averaged over deals like this one (bidpath.py)
+        add_averages(review, engine, hands, dealer, calls, vulnerability, score, below, random.Random(rng.random()),
+                     ready=bids)
+    except Exception as exc:
+        log.warning("could not average bidding outcomes: %s", exc)
+    return review
+
+
 class Room:
     # Your mistakes: (user id, puzzle id) -> that puzzle's replay spec, or None. The server sets it (app.py, puzzles.py);
     # the phone has no puzzles.
@@ -176,6 +198,8 @@ class Room:
         # call, or the same answer when it isn't close)
         self._hints: dict[tuple, tuple[asyncio.Future, asyncio.Future]] = {}
         self._hint_jobs: dict[tuple, Job] = {}  # their solver jobs, to hurry one when tapped or stop it once played
+        self._device_jobs: dict[int, tuple[Any, asyncio.Future]] = {}  # work on players' own devices (game/offload.py)
+        self._device_ids = 0
         self.help: dict[str, dict[str, int]] = {}  # hints, undos and AI coach questions each seat used on this board
         # for an AI coach (coach.py), on this board: [seat, decision (the number of actions before it), "hints" or
         # "coach"] for each time someone asked before a call or card, and each call or card a person took back with
@@ -931,8 +955,12 @@ class Room:
                 f.add_done_callback(lambda f: f.cancelled() or f.exception())  # a warm-up nobody asked for may fail quietly
             # each part gets its own layouts: on a phone each runs in the helper, from a copy of its random numbers
             rngs = random.Random(self.rng.random()), random.Random(self.rng.random())
-            asyncio.create_task(self._work_hint(j, ready, table.engine, rngs, f"{table.board}/{len(table.actions)}",
-                                                *work))
+            decision = f"{table.board}/{len(table.actions)}"
+            send = self._helper(seat)
+            if send:  # the player's own device works it out, when it's quick enough (game/offload.py)
+                asyncio.create_task(self._device_hint(send, j, ready, table.engine, rngs, decision, *work))
+            else:
+                asyncio.create_task(self._work_hint(j, ready, table.engine, rngs, decision, *work))
         return work
 
     @staticmethod
@@ -952,6 +980,69 @@ class Room:
             for f in (first, final):
                 if not f.done():
                     f.set_exception(exc)
+
+    async def _device_hint(self, send, j: Job, view, engine, rngs: tuple, decision: str, first: asyncio.Future,
+                           final: asyncio.Future) -> None:
+        """The hint from the player's own device; the server works it out after all if the device doesn't answer in
+        time or answers nonsense."""
+        got = await self._on_device(send, offload.HINT_WAIT, "hint", view, engine, rngs[0].randrange(2 ** 31))
+        one = offload.check_hint(got.get("first"), view, decision) if isinstance(got, dict) else None
+        two = offload.check_hint(got.get("final"), view, decision) if isinstance(got, dict) else None
+        if one and two:
+            two.pop("firming", None)
+            for f, h in ((first, one), (final, two)):
+                if not f.done():
+                    f.set_result(h)
+            return
+        await self._work_hint(j, view, engine, rngs, decision, first, final)
+
+    # --- work done on the players' own devices (game/offload.py) -------------------------------------------------
+    def _helper(self, seat: str | None):
+        """The connection of the person deciding for `seat` whose device works out their own hints, odds and second
+        table (it said so when it joined: it's about as fast as the server or faster)."""
+        p = self.players.get(seat) if seat else None
+        return next((c for c in (p.connections if p else ()) if getattr(c, "helper", False)), None)
+
+    async def _on_device(self, send, wait: float, name: str, *args) -> Any:
+        """Hand job `name` to a player's device and wait up to `wait` seconds for its answer (None if none)."""
+        self._device_ids += 1
+        n = self._device_ids
+        fut = asyncio.get_running_loop().create_future()
+        self._device_jobs[n] = (send, fut)
+        try:
+            await send({"type": "work", "id": n, "job": offload.pack(name, *args)})
+            return await asyncio.wait_for(fut, wait)
+        except Exception:  # gone, too slow, or couldn't be sent: the server does it
+            return None
+        finally:
+            self._device_jobs.pop(n, None)
+
+    def device_done(self, send, msg: dict) -> None:
+        """A device's answer to a job it was handed (only the connection it was handed to can answer it)."""
+        n = msg.get("id")
+        job = self._device_jobs.get(n) if isinstance(n, int) else None
+        if not job or job[0] is not send or job[1].done():
+            return
+        try:
+            answer = json.loads(str(msg.get("text") or ""))
+        except ValueError:
+            answer = {}
+        job[1].set_result(answer.get("ok") if isinstance(answer, dict) else None)
+
+    def _device_tricks(self, seat: str, loop: asyncio.AbstractEventLoop, rng: random.Random):
+        """For odds_ahead: deal and solve a card's layouts on the device of the person who decided it (in the
+        executor's thread), or here if it can't."""
+        send = self._helper(seat)
+        if not send:
+            return None
+
+        def tricks_for(view, n: int) -> dict[str, list[int]]:
+            seed = rng.randrange(2 ** 31)
+            got = asyncio.run_coroutine_threadsafe(
+                self._on_device(send, offload.TRICKS_WAIT, "tricks", view, self.engine, seed, n), loop).result()
+            ok = offload.check_tricks(got, view, n)
+            return ok if ok is not None else layout_tricks(view, self.engine, random.Random(seed), n)
+        return tricks_for
 
     @staticmethod
     def _hint_key(table: Table, seat: str) -> tuple:
@@ -1273,30 +1364,37 @@ class Room:
             if sum(1 for k, v in self._ahead.items()
                    if k[:2] == (t.board, id(t)) and k[2] != "bids" and v["odds"]) >= MAX_ODDS_CARDS:
                 return  # as many as the review shows; any others are worked out at the end, people's first
+            who = play[i][0]  # the person who chose the card: declarer for dummy's
+            if t.contract and who == partner(t.contract.declarer):
+                who = t.contract.declarer
+            rng = random.Random(self.rng.random())
             try:
                 done = await loop.run_in_executor(None, odds_ahead, self.engine, t.hands, t.dealer, t.vulnerability,
-                                                  list(t.auction.calls), t.contract, play[:i + 1],
-                                                  random.Random(self.rng.random()))
+                                                  list(t.auction.calls), t.contract, play[:i + 1], rng,
+                                                  self._device_tricks(who, loop, rng))
             except Exception as exc:  # a bonus: the review works them out at the end instead
                 log.warning("could not work out odds during the board: %s", exc)
                 return
             self._ahead[self._ahead_key(t, play, i)] = done
 
     def fill_odds(self, t: Table, review: dict) -> None:
+        self._odds_done(t, review, review_odds(*self._odds_args(t, review)))
+
+    def _odds_args(self, t: Table, review: dict) -> tuple:
+        """What review_odds needs, with the odds and averages already worked out during the board."""
         play = [tuple(x) for x in t.play.played_cards()] if t.play else []
         ready = {i: self._ahead[k] for i in range(len(play)) if (k := self._ahead_key(t, play, i)) in self._ahead}
-        try:
-            add_odds(review, self.engine, t.hands, t.dealer, t.vulnerability, list(t.auction.calls), t.contract,
-                     t.play.played_cards(), set(SEATS) - t.bot_seats, random.Random(self.rng.random()), ready=ready)
-        except Exception as exc:  # odds are a bonus; never break the review over them
-            review["odds_error"] = str(exc)
-        try:  # was each call off the system a good bet: averaged over deals like this one (bidpath.py)
-            below = (t.result.dd or {}).get("rubber", {}).get("below")
-            bids = self._ahead.get((t.board, id(t), "bids", tuple(t.auction.calls), json.dumps(below, sort_keys=True)))
-            add_averages(review, self.engine, t.hands, t.dealer, list(t.auction.calls), t.vulnerability, t.score,
-                         below, random.Random(self.rng.random()), ready=bids)
-        except Exception as exc:
-            log.warning("could not average bidding outcomes: %s", exc)
+        below = (t.result.dd or {}).get("rubber", {}).get("below") if t.result else None
+        bids = self._ahead.get((t.board, id(t), "bids", tuple(t.auction.calls), json.dumps(below, sort_keys=True)))
+        return (review, self.engine, t.hands, t.dealer, t.vulnerability, list(t.auction.calls), t.contract,
+                t.play.played_cards() if t.play else [], set(SEATS) - t.bot_seats, t.score, below, ready, bids,
+                self.rng.random())
+
+    def _odds_done(self, t: Table, review: dict, done: dict) -> None:
+        """The review's odds and averages are in (`done`: the review, or a copy of it worked out on the phone's
+        helper, bridge/local.py): the cards taken back with Undo, then save the board again."""
+        if done is not review:
+            review.update(done)
         last = self.history[-1] if self.history else None
         if last and t.result and last.get("finished_at") == t.result.finished_at and last.get("undone"):
             try:  # cards taken back with Undo: what each would have cost, at the same low urgency as the odds
@@ -1314,7 +1412,9 @@ class Room:
         # at the solver's lowest urgency, the default: bots and hints on the next board go first
         if self._ahead_task and not self._ahead_task.done():  # the card it's on now would only be worked out twice
             await asyncio.wait([self._ahead_task])
-        await asyncio.get_running_loop().run_in_executor(None, self.fill_odds, t, review)
+        loop = asyncio.get_running_loop()
+        done = await loop.run_in_executor(None, review_odds, *self._odds_args(t, review))
+        await loop.run_in_executor(None, self._odds_done, t, review, done)
         waited = time.time() - t.result.finished_at if t.result else None
         if waited is not None and 0 <= waited < 3600:  # for the Admin page's Load tab (not a board from before a restart)
             timings.record("review", waited)
@@ -1334,16 +1434,40 @@ class Room:
         save the board again with it."""
         loop = asyncio.get_running_loop()
         below = (t.result.dd or {}).get("rubber", {}).get("below") if t.result else None
-        out = {}
-        for seat in self._second_seats(t):
+        tricks = t.result.declarer_tricks if t.result else 0
+        dd = t.result.dd if t.result else None
+        people = set(SEATS) - t.bot_seats
+
+        async def one(seat: str, device_seed: int, rng: random.Random):
+            send = self._helper(seat)
+            if send:  # the player's own device plays it, when it's quick enough (game/offload.py)
+                got = offload.check_second(await self._on_device(
+                    send, offload.SECOND_WAIT, "second", self.engine, t.hands, t.dealer, t.vulnerability, t.score, seat,
+                    people, self.settings.difficulty, t.signals, t.leads, below, t.contract, tricks, device_seed), seat)
+                if got:
+                    try:
+                        return add_split(rescore(got, t.contract, tricks, t.vulnerability, below), t.contract, dd,
+                                         t.vulnerability, below)
+                    except Exception as exc:  # odd answer: the server plays it
+                        log.warning("a second table from a device didn't score: %s", exc)
             try:
-                out[seat] = await loop.run_in_executor(
-                    None, second_table, self.engine, t.hands, t.dealer, t.vulnerability, t.score, seat,
-                    set(SEATS) - t.bot_seats, self.settings.difficulty, t.signals, t.leads, below, t.contract,
-                    t.result.declarer_tricks if t.result else 0, random.Random(self.rng.random()))
-                add_split(out[seat], t.contract, t.result.dd if t.result else None, t.vulnerability, below)
+                res = await loop.run_in_executor(
+                    None, second_table, self.engine, t.hands, t.dealer, t.vulnerability, t.score, seat, people,
+                    self.settings.difficulty, t.signals, t.leads, below, t.contract, tricks, rng)
+                add_split(res, t.contract, dd, t.vulnerability, below)
+                return res
             except Exception as exc:  # a bonus: the review goes without it
                 log.warning("could not play the second table: %s", exc)
+                return None
+
+        # Every person's second table at once: each device plays its own player's while the server plays the rest.
+        seats = self._second_seats(t)
+        jobs = []
+        for seat in seats:  # seeds drawn up front, in seat order, so the same board gets the same second tables
+            device_seed = random.Random(self.rng.random()).randrange(2 ** 31) if self._helper(seat) else 0
+            jobs.append(one(seat, device_seed, random.Random(self.rng.random())))
+        done = await asyncio.gather(*jobs)
+        out = {seat: res for seat, res in zip(seats, done) if res is not None}
         if not (t.result and t.result.review is review):  # taken back with Undo meanwhile
             return
         if out:

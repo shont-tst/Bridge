@@ -48,26 +48,30 @@ const Row = ({ title, blurb, right, onClick, disabled }: { title: string; blurb:
 );
 
 /** Learn & practice, from the home screen: Learn to play, Your mistakes, and every lesson with practice deals. */
-export default function LearnHub({ account, mistakes, mistakeKinds = {}, error, onClose, onLearn, onPuzzles, onStats, onPractice }: {
+export default function LearnHub({ account, mistakes, mistakeKinds = {}, mistakeRules = {}, error, onClose, onLearn, onPuzzles, onStats, onPractice }: {
   account: Account;
   mistakes: number; // Your mistakes waiting as puzzles
   mistakeKinds?: Record<string, number>; // the same by kind (PuzzleIntro)
+  mistakeRules?: Record<string, number>; // card puzzles waiting by the rule of thumb they broke (server game/rules.py)
   error?: string | null;
   onClose: () => void;
   onLearn: () => void; // Learn to play
-  onPuzzles?: (kind?: string) => void; // Your mistakes (signed in only): every kind, or only one
+  onPuzzles?: (kind?: string) => void; // Your mistakes (signed in only): every kind, only one, or one rule ("rule:<id>")
   onStats?: () => void; // My stats (signed in only)
   onPractice: (id: string) => void; // a bot table on this lesson
 }) {
   const progress = useProgress(account);
   const [bidding, setBidding] = useState<LessonInfo[]>([]);
   const [lesson, setLesson] = useState<string | null>(null);
+  const [rules, setRules] = useState<LessonInfo[]>([]); // card play's rules of thumb
+  const [rule, setRule] = useState<string | null>(null); // the rule whose page is open
   const [intro, setIntro] = useState(false); // Your mistakes: how it works, and what to practice
   useEffect(() => {
     // bidding lessons on the base system, then the conventions that have one
     Promise.all([fetch("/api/lessons").then((r) => r.json()), fetch("/api/conventions").then((r) => r.json())])
       .then(([l, c]: [LessonInfo[], ConventionInfo[]]) => setBidding([...l, ...c.filter((x) => x.lesson && !x.core)]))
       .catch(() => {});
+    fetch("/api/rules").then((r) => r.json()).then(setRules).catch(() => {});
   }, []);
   const [wide, setWide] = useState(false);
   useEffect(() => {
@@ -123,6 +127,22 @@ export default function LearnHub({ account, mistakes, mistakeKinds = {}, error, 
             <Row key={t.id} title={t.title} blurb={t.description} onClick={() => open(t.id)} />
           ))}
         </ul>
+        {rules.length > 0 && (
+          <>
+            <h3 className="hub-h">Rules of thumb</h3>
+            <ul className="tut-steps hub">
+              {rules.map((t) => (
+                <Row
+                  key={t.id}
+                  title={t.title}
+                  blurb={t.description}
+                  right={onPuzzles && mistakeRules[t.id] ? <span className="hub-count">{mistakeRules[t.id]}</span> : undefined}
+                  onClick={() => setRule(t.id)}
+                />
+              ))}
+            </ul>
+          </>
+        )}
       </div>
       {intro && onPuzzles &&
         createPortal(
@@ -136,6 +156,31 @@ export default function LearnHub({ account, mistakes, mistakeKinds = {}, error, 
                   onPuzzles(kind);
                 }}
                 onBack={() => setIntro(false)}
+              />
+            </div>
+          </div>,
+          document.body,
+        )}
+      {rule &&
+        createPortal(
+          <div className="sheet-backdrop" onClick={() => setRule(null)}>
+            <div className="sheet" onClick={(e) => e.stopPropagation()}>
+              <ConventionPage
+                id={rule}
+                rule
+                home
+                back="Learn & practice"
+                practicing={false}
+                waiting={onPuzzles ? mistakeRules[rule] ?? 0 : 0}
+                onPractice={
+                  onPuzzles
+                    ? () => {
+                        setRule(null);
+                        onPuzzles(`rule:${rule}`);
+                      }
+                    : undefined
+                }
+                onBack={() => setRule(null)}
               />
             </div>
           </div>,

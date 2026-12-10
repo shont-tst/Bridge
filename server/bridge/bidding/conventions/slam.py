@@ -68,7 +68,8 @@ def _count_ok(attr: str, level: int):
 def _my_ask_answered(name: str):
     def check(ctx: Ctx) -> bool:
         call, rule = _rule_name_of_last_call_by(ctx, ctx.me)
-        if rule != name or ctx.calls[-1][1] != "P":
+        # a double of partner's answer (lead-directing) doesn't change it: I still place the contract
+        if rule != name or ctx.calls[-1][1] not in ("P", "X"):
             return False
         pc, prule = _rule_name_of_last_call_by(ctx, ctx.partner)
         return prule is not None and prule.startswith("Blackwood response")

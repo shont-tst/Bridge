@@ -86,6 +86,18 @@ def second_table(engine: BiddingEngine, hands: dict[str, Hand], dealer: str, vul
     return out
 
 
+def rescore(out: dict, contract: Contract | None, tricks: int, vulnerability: str, below: dict | None) -> dict:
+    """Score a second table played on the player's own device (game/offload.py) here on the server, from its contract
+    and tricks, as `second_table` does."""
+    c = out.get("contract")
+    theirs = Contract(c["level"], c["strain"], c["declarer"], int(c.get("doubled") or 0)) if c else None
+    out["level"] = YARDSTICK
+    out["score"] = side_score(theirs, out["tricks"], vulnerability, out["seat"], below)
+    out["table_score"] = side_score(contract, tricks, vulnerability, out["seat"], below)
+    out["imps"] = imps(out["table_score"] - out["score"])
+    return out
+
+
 def add_split(out: dict, contract: Contract | None, dd: dict | None, vulnerability: str, below: dict | None) -> dict:
     """Split the second table's IMPs into the bidding's share and the play's. The bidding's share compares the two
     contracts as if both were played with every card seen (double dummy), so the card play doesn't muddy it; the play

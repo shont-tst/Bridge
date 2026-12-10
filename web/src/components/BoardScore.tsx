@@ -2,10 +2,11 @@ import { contractLabel, signed } from "../cards";
 import type { BoardResult, RubberState, Seat } from "../types";
 import RubberPad from "./RubberPad";
 import SuitText from "./SuitText";
+import Trophy from "./Trophy";
 
 /**
  * Rubber scoring, at the end of a board: the board's result and the score pad first, with the way on from there.
- * The board that ends the rubber says who won it and shows the finished pad.
+ * The board that ends the rubber says who won it and shows the finished pad; a win gets a gold banner.
  */
 export default function BoardScore({ result, rubber, me, onReview, onNext, canNext, nextLabel, onQuit }: {
   result: BoardResult;
@@ -24,10 +25,21 @@ export default function BoardScore({ result, rubber, me, onReview, onNext, canNe
   const made = c ? result.declarer_tricks - (c.level + 6) : 0;
   const ended = rubber.finished.find((f) => f.board === result.board);
   const games = ended?.games ? `${ended.games[ended.winner]} games to ${ended.games[ended.winner === "NS" ? "EW" : "NS"]}, ` : "";
+  const won = !!ended && ended.winner === we;
   return (
-    <div className="result board-score">
-      <h2>{ended ? (ended.winner === we ? "You won the rubber" : "You lost the rubber") : `Board ${result.board}`}</h2>
-      {ended && <p className="muted">{games}by {Math.abs(ended.NS - ended.EW)} points</p>}
+    <div className={`result board-score ${won ? "won" : ended ? "lost" : ""}`}>
+      {won ? (
+        <div className="win-banner">
+          <Trophy />
+          <h2>You won the rubber!</h2>
+          <p>{games}by {Math.abs(ended.NS - ended.EW)} points</p>
+        </div>
+      ) : (
+        <>
+          <h2>{ended ? "You lost the rubber" : `Board ${result.board}`}</h2>
+          {ended && <p className="muted">{games}by {Math.abs(ended.NS - ended.EW)} points</p>}
+        </>
+      )}
       <div className="big">
         <SuitText text={contractLabel(c)} />
         {c && <span> {made === 0 ? "=" : signed(made)}</span>}

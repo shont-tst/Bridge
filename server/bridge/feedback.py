@@ -10,12 +10,14 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import secrets
 import threading
 import time
 import urllib.request
 
 from . import site
+from .game.verdict import verdict
 from .store import Store
 
 MAX_LEN = 2000
@@ -53,13 +55,16 @@ def card_text(card: str) -> str:
 
 
 def odds_text(x: dict) -> str:
-    """The review's verdict on a costly card, from its odds: Mistake (another card was the better bet) or Unlucky."""
+    """The review's verdict on a costly card, from its odds (game/verdict.py): Mistake, Close call, Needs a guess or
+    Unlucky."""
     o = x.get("odds")
     if not o:
         return ""
-    if o.get("better"):
-        return f"; Mistake: it worked {o['played']}% of {o['samples']} layouts, {card_text(o['best'])} {o['best_pct']}%"
-    return f"; Unlucky: it worked {o['played']}% of {o['samples']} layouts, as good a bet as any"
+    v = verdict(x)
+    if v == "unlucky":
+        return f"; Unlucky: it worked {o['played']}% of {o['samples']} layouts, as good a bet as any"
+    name = {"mistake": "Mistake", "close": "Close call", "guess": "Needs a guess"}[v]
+    return f"; {name}: it worked {o['played']}% of {o['samples']} layouts, {card_text(o['best'])} {o['best_pct']}%"
 
 
 def about_details(b: dict) -> str:
@@ -106,11 +111,127 @@ def about_details(b: dict) -> str:
     play = b.get("play") or []
     tricks = [" ".join(f"{s}:{card_text(c)}" for s, c in play[i:i + 4]) for i in range(0, len(play), 4)]
     return (out + f"**Board:** {b['board']} · dealer {SEAT_NAME[b['dealer']]} · vulnerable {b['vulnerability']} · "
-            f"table {b['room']} · bots {''.join(b.get('bots') or []) or 'none'}\n"
-            f"**Conventions:** {', '.join(b['conventions'])} · bot level {b['difficulty']}\n\n"
+            f"table {b['room']}" + (" (played on the player's device)" if b.get("local") else "") + f" · bots {''.join(b.get('bots') or []) or 'none'}\n"
+            f"**Conventions:** {', '.join(b['conventions'])} · bot level {b['difficulty']}\n"
+            + (f"**Background engine:** {b['helper']}\n" if b.get("helper") else "") + "\n"
             f"```\n{hands}\n\n" + "\n".join(r.rstrip() for r in grid if r.strip())
             + ("\n\n" + "\n".join(f"Trick {i + 1}: {t}" for i, t in enumerate(tricks)) if tricks else "")
             + "\n```" + ("\n(* the reported call)" if "call" in b else ""))
+
+
+_SAFE = re.compile(r"[^\w\s♠♥♦♣.,;:()+/'=%×|-]")
+_CARD = re.compile(r"^[SHDC][2-9TJQKA]$")
+_CALL = re.compile(r"^(P|X|XX|[1-7][CDHSN])$")
+_SEATS = ("N", "E", "S", "W")
+
+
+def _text(v, n: int = 160) -> str | None:
+    """A short line from the player's device: plain words and suit symbols only, nothing that formats an issue."""
+    return _SAFE.sub("", str(v))[:n] if v is not None else None
+
+
+def _int(v, lo: int = -100000, hi: int = 100000) -> int:
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not lo <= v <= hi:
+        raise ValueError("bad number")
+    return int(v)
+
+
+def _card(v) -> str:
+    if not isinstance(v, str) or not _CARD.match(v):
+        raise ValueError("bad card")
+    return v
+
+
+def _seat(v) -> str:
+    if v not in _SEATS:
+        raise ValueError("bad seat")
+    return v
+
+
+DEVICE_KEYS = ("device", "speed", "where", "engine", "game", "background", "jobs", "hint", "last_hint", "heard", "connection", "errors", "problems_today", "self_check")
+
+
+def clean_device(d) -> dict | None:
+    """The app's few details about itself on the device that sent the feedback (web/src/diag.ts): known names only,
+    each as short plain text, since it comes from the device."""
+    if not isinstance(d, dict):
+        return None
+    out = {k: _text(d[k], 400 if k in ("errors", "problems_today", "self_check") else 160) for k in DEVICE_KEYS if d.get(k) is not None}
+    return {k: v for k, v in out.items() if v} or None
+
+
+def clean_report(b) -> dict:
+    """Feedback from a table played on the phone (Play locally) brings its own board report (bridge/local.py's
+    LocalHost.report), since the server has no copy of that table. It comes from the player's device, so it's rebuilt
+    here from what can be checked: a real deal and auction, numbers that are numbers, and short plain text, so it reads
+    as Room.board_report does and can't break or reformat the GitHub issue."""
+    try:
+        return _clean_report(b)
+    except Exception:
+        raise ValueError("That board couldn't be read. Try sending it again") from None
+
+
+def _clean_report(b) -> dict:
+    from .core.auction import Auction
+    from .core.cards import Hand
+
+    if not isinstance(b, dict) or len(json.dumps(b)) > 40000:
+        raise ValueError("bad report")
+    hands = {s: Hand.from_pbn(str(b["hands"][s])).to_pbn() for s in _SEATS}
+    seen = [c for s in _SEATS for c in Hand.from_pbn(hands[s]).cards]
+    if len(seen) != 52 or len(set(seen)) != 52:
+        raise ValueError("bad deal")
+    dealer = _seat(b.get("dealer"))
+    calls = [str(c) for c in b.get("calls") or []][:80]
+    auction = Auction(dealer)
+    for c in calls:
+        if not _CALL.match(c):
+            raise ValueError("bad call")
+        auction.add(c)
+    out = {"room": _text(b.get("room"), 12), "board": _int(b.get("board"), 0), "dealer": dealer,
+           "vulnerability": _text(b.get("vulnerability"), 8), "hands": hands, "calls": calls,
+           "play": [[_seat(s), _card(c)] for s, c in (b.get("play") or [])[:52]],
+           "phase": _text(b.get("phase"), 12), "bots": sorted({_seat(s) for s in b.get("bots") or []}),
+           "conventions": [_text(c, 40) for c in (b.get("conventions") or [])[:30]],
+           "difficulty": _int(b.get("difficulty"), 1, 10), "local": True}
+    if b.get("helper"):  # what the device's background engine was doing (LocalHost.report)
+        out["helper"] = _text(b["helper"], 80)
+    if "index" in b:  # one call
+        i = _int(b["index"], 0, len(calls) - 1)
+        out.update(index=i, seat=_seat(b.get("seat")), call=calls[i], bot=bool(b.get("bot")),
+                   meaning=_text(b.get("meaning")) or "", rule=_text(b.get("rule")), convention=_text(b.get("convention"), 40))
+    elif "card" in b:  # one card
+        how = b.get("how") if isinstance(b.get("how"), dict) else {}
+        out.update(card=_card(b["card"]), seat=_seat(b.get("seat")), how={
+            "kind": _text(how.get("kind"), 40), "level": _int(how.get("level", 0), 0, 10),
+            "samples": _int(how.get("samples", 0), 0), "made": _int(how.get("made", 0), 0),
+            "tricks": round(float(_int(round(how.get("tricks", 0) or 0), 0, 13)), 1),
+            "alts": [{"card": _card(a["card"]), "made": _int(a.get("made", 0), 0), "tricks": _int(round(a.get("tricks", 0) or 0), 0, 13)}
+                     for a in (how.get("alts") or [])[:5]]} if how else None)
+    res = b.get("result")
+    if isinstance(res, dict):
+        c = res.get("contract")
+        contract = ({"level": _int(c["level"], 1, 7), "strain": c["strain"] if c.get("strain") in ("C", "D", "H", "S", "N") else "N",
+                     "declarer": _seat(c.get("declarer")), "doubled": _int(c.get("doubled") or 0, 0, 2)}
+                    if isinstance(c, dict) and c.get("level") else None)
+        out["result"] = {"contract": contract, "declarer_tricks": _int(res.get("declarer_tricks") or 0, 0, 13),
+                         "score_ns": _int(res.get("score_ns") or 0), "claimed": bool(res.get("claimed"))}
+        rv = b.get("review") if isinstance(b.get("review"), dict) else {}
+        cards = []
+        for x in (rv.get("cards") or [])[:20]:
+            o = x.get("odds") if isinstance(x.get("odds"), dict) else None
+            cards.append({"trick": _int(x.get("trick"), 1, 13), "seat": _seat(x.get("seat")), "by": _text(x.get("by"), 24),
+                          "card": _card(x.get("card")), "lost": _int(x.get("lost"), 0, 13),
+                          "best": [_card(y) for y in (x.get("best") or [])[:13]], "back": _int(x.get("back") or 0, 0, 13),
+                          "odds": {"played": _int(o.get("played"), 0, 100), "samples": _int(o.get("samples"), 0),
+                                   "best": _card(o.get("best")), "best_pct": _int(o.get("best_pct"), 0, 100), "guess": bool(o.get("guess"))} if o else None})
+        out["review"] = {"calls": [{"index": _int(x.get("index"), 0, len(calls) - 1), "seat": _seat(x.get("seat")),
+                                    "call": str(x.get("call")) if _CALL.match(str(x.get("call"))) else "P",
+                                    "system_call": str(x.get("system_call")) if _CALL.match(str(x.get("system_call"))) else "P",
+                                    "minor": bool(x.get("minor"))} for x in (rv.get("calls") or [])[:20]],
+                         "cards": cards}
+    about_details(out)  # it must make an issue
+    return out
 
 
 class Feedback:
@@ -119,7 +240,8 @@ class Feedback:
         self.recent: dict[str, list[float]] = {}
 
     def add(self, text: str, sender: str, name: str | None = None, user_id: str | None = None,
-            version: str | None = None, now: float | None = None, about: dict | None = None) -> dict:
+            version: str | None = None, now: float | None = None, about: dict | None = None,
+            device: dict | None = None) -> dict:
         """`about`: feedback sent from the table carries the board it's about (Room.board_report), or one call on it
         (Room.bid_report)."""
         if not user_id:
@@ -138,6 +260,8 @@ class Feedback:
                "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))}
         if about:
             rec["about"] = about
+        if device:
+            rec["device"] = device
         key = f"{rec['at']}-{secrets.token_hex(3)}"
         self.store.put("feedback", "f", key, rec)
         token, repo = os.environ.get("BRIDGE_FEEDBACK_TOKEN"), site.feedback_repo()
@@ -202,6 +326,8 @@ class Feedback:
         body = quoted(text)
         if b:
             body += "\n\n" + about_details(b)
+        if rec.get("device"):
+            body += "\n\n**Device:**\n" + "\n".join(f"- {k}: {no_mentions(v)}" for k, v in rec["device"].items())
         body = (f"{body}\n\n---\nFrom {no_mentions(rec['name'] or 'a guest')} · version {rec['version'] or '?'} · "
                 f"{rec['at']}\n\n_Sent from the app's Feedback pull-down._")
         req = urllib.request.Request(

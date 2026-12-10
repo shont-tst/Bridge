@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Hint, RoomState } from "./types";
-import { canCarryOn, carryOn, forgetCarry, keepBoard, keepCarry, LocalSocket, offlineReady, warmEngine } from "./offline";
+import { canCarryOn, carryOn, deviceWork, forgetCarry, helpsServer, keepBoard, keepCarry, LocalSocket, offlineReady, warmEngine } from "./offline";
 import { WifiSocket } from "./wifi";
+import { clock, diag, noteHeard } from "./diag";
+import { autoReport } from "./report";
 
 export interface Session {
   room: string;
@@ -114,6 +116,7 @@ export function useRoom(session: Session | null, onSession: (s: Session) => void
   const [moved, setMoved] = useState<string | null>(null); // the device the game moved to, e.g. "iPad"
   const [unreachable, setUnreachable] = useState(false); // the server isn't answering and there's no copy here to go on with
   const [attempt, setAttempt] = useState(0); // goes up with Continue here, to connect again and take the game back
+  const takingBack = useRef(false);
   const [queued, setQueued] = useState<Queued | null>(null);
   const queueRef = useRef<{ msg: Queued; slow?: number } | null>(null);
   const stateRef = useRef<RoomState | null>(null);
@@ -167,13 +170,18 @@ export function useRoom(session: Session | null, onSession: (s: Session) => void
       revRef.current = 0;
       ws.onopen = () => {
         setConnected(true);
+        const helps = !s.local && !s.wifi && !s.watch && helpsServer();
+        diag.where = s.local ? "on this device" : s.wifi ? "on Wi-Fi, no internet" : s.watch ? "on the server, watching"
+          : `on the server${helps ? ", this device doing its own hints and review" : ""}`;
         ws.send(JSON.stringify({
           type: "join", name: s.name, token: s.token, solo: s.solo, watch: s.watch, auth: s.auth,
-          device: deviceId(), device_name: deviceName(), takeover: first && !s.followed,
+          device: deviceId(), device_name: deviceName(), takeover: first && (!s.followed || takingBack.current),
           carry: !s.local && !s.wifi && offlineReady(), // send this phone a copy of the table, to carry on with offline
+          helper: helps, // works out this player's own hints and review
           user: s.local || s.wifi ? s.user : undefined,
         }));
         first = false;
+        takingBack.current = false;
         const q = queueRef.current; // still waiting to get through: send it again (the server makes it only once)
         if (q) ws.send(JSON.stringify(wire(q.msg)));
       };
@@ -183,12 +191,24 @@ export function useRoom(session: Session | null, onSession: (s: Session) => void
           waiting = undefined;
         }
         misses = 0;
+        if (!s.local && !s.wifi) diag.lastServer = Date.now();
         setUnreachable(false);
         const msg = JSON.parse(ev.data);
+        if (msg.type !== "pong") noteHeard(msg.type === "state" ? `state ${decisionKey(msg)}` : String(msg.type));
         if (msg.type === "joined") {
           onSession({ ...sessionRef.current!, token: msg.token, fresh: undefined });
+          // a hint asked for on the connection before: its answer went there, so ask again on this one (the table
+          // reuses an answer it already has, or the one it's working out)
+          if (diag.hintAt && hintAsked.current !== null) ws.send('{"type":"hint"}');
         } else if (msg.type === "your_board") {
           keepBoard(msg.user, msg.rec); // played at the table on your partner's phone, for your account
+        } else if (msg.type === "work") {
+          // this player's own hint, odds or second table, worked out here for the server (server/bridge/game/offload.py)
+          const id = msg.id;
+          void deviceWork(String(msg.job)).then(
+            (text) => ws.readyState === 1 && ws.send(JSON.stringify({ type: "work_done", id, text })),
+            () => {}, // the server does it after a while
+          );
         } else if (msg.type === "carry") {
           keepCarry(sessionRef.current!.room, msg.snap);
         } else if (msg.type === "pong") {
@@ -207,6 +227,7 @@ export function useRoom(session: Session | null, onSession: (s: Session) => void
           if (key !== keyRef.current) {
             setHint(null);
             setHintPending(false);
+            diag.hintAt = 0;
             hintAsked.current = null; // the server stops a hint once its decision is made, so none may come
             hintShown.current = null;
           }
@@ -217,6 +238,8 @@ export function useRoom(session: Session | null, onSession: (s: Session) => void
           // a hint that arrives after the play moved on is for a decision already made; a close call's firmer
           // answer replaces the first one while the decision is still open
           const h = msg as Hint;
+          const said = h as unknown as { card?: string; call?: string; firmer?: boolean };
+          diag.lastHint = `${said.card ?? said.call ?? "?"}${said.firmer ? " (firmer)" : ""}, ${hintAsked.current === keyRef.current || said.firmer ? "shown" : "for an earlier turn, not shown"}, ${clock()}`;
           if (h.phase === "playing" && h.firmer) {
             if (hintShown.current === keyRef.current) setHint(h);
             return;
@@ -227,6 +250,7 @@ export function useRoom(session: Session | null, onSession: (s: Session) => void
           }
           hintAsked.current = null;
           setHintPending(false);
+          diag.hintAt = 0;
         } else if (msg.type === "moved") {
           stopped = true; // waits for Continue here
           setMoved(msg.to || "another device");
@@ -236,7 +260,9 @@ export function useRoom(session: Session | null, onSession: (s: Session) => void
           goneRef.current(msg.message);
         } else if (msg.type === "error") {
           if (msg.id) unqueue(msg.id);
+          if (diag.hintAt) diag.lastHint = `error: ${String(msg.message).slice(0, 80)}, ${clock()}`;
           setHintPending(false);
+          diag.hintAt = 0;
           setError(msg.message);
           setTimeout(() => setError(null), 4000);
         }
@@ -256,6 +282,9 @@ export function useRoom(session: Session | null, onSession: (s: Session) => void
       const ws = wsRef.current;
       if (stopped || !ws || ws.readyState !== 1 || waiting !== undefined) return;
       ws.send('{"type":"ping"}');
+      // the table on this device can't drop like the internet; it can only be busy (a bot thinking), so give it
+      // longer before starting it again
+      const s = sessionRef.current;
       waiting = window.setTimeout(() => {
         waiting = undefined;
         if (stopped || wsRef.current !== ws) return;
@@ -264,7 +293,7 @@ export function useRoom(session: Session | null, onSession: (s: Session) => void
         setConnected(false);
         missed();
         if (!stopped) connect();
-      }, 5000);
+      }, s?.local ? 30000 : 5000);
     };
     checkRef.current = check;
     const onShow = () => document.visibilityState === "visible" && check();
@@ -323,10 +352,27 @@ export function useRoom(session: Session | null, onSession: (s: Session) => void
     if (hintAsked.current === keyRef.current) return; // already asked for this decision
     hintAsked.current = keyRef.current;
     setHintPending(true);
+    diag.hintAt = Date.now();
     send({ type: "hint" });
+    const asked = keyRef.current;
+    window.setTimeout(() => {
+      // no answer in 45 seconds (a slow opening-lead hint on a busy server takes up to about 30): say so rather than spin for good, and report it (report.ts) so it can be found
+      if (hintAsked.current !== asked || keyRef.current !== asked || !diag.hintAt) return;
+      const st = stateRef.current, room = sessionRef.current?.room;
+      autoReport("a hint didn't come back in 45 seconds", st?.table && room ? { board: { room, board: st.table.board } } : undefined);
+      hintAsked.current = null;
+      setHintPending(false);
+      diag.hintAt = 0;
+      diag.lastHint = `none after 45 s, ${clock()}`;
+      setError("The hint didn't come back. Try again.");
+      window.setTimeout(() => setError(null), 4000);
+    }, 45000);
   }, [send]);
 
-  const takeBack = useCallback(() => setAttempt((n) => n + 1), []);
+  const takeBack = useCallback(() => {
+    takingBack.current = true; // Continue here takes the game back, even on a phone that was following another
+    setAttempt((n) => n + 1);
+  }, []);
 
   return { state, error, connected, unreachable, send, hint, hintPending, askHint, moved, takeBack, queued };
 }

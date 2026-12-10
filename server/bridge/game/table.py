@@ -16,7 +16,7 @@ from ..bidding.partscore import Score
 from ..bots.card_play import CardChoice, _need, choose_card, merge, top_two_gap
 from ..bots.difficulty import difficulty
 from ..bots.player import BotPlayer
-from ..bots import leads, signals
+from ..bots import leads, reasons, signals
 from ..bots.view import BotView, view_for
 from ..core.auction import Auction, Contract
 from ..core.board import dealer_for, is_vulnerable, vulnerability_for
@@ -98,7 +98,7 @@ def card_hint_first(view: BotView, engine: BiddingEngine,
     choice = choose_card(view, engine, replace(difficulty(10), samples=HINT_SAMPLES), rng)
     gap = top_two_gap(choice)
     close = choice if gap is not None and gap < CLOSE else None
-    hint = _hint(view, choice)
+    hint = _hint(view, choice, engine)
     if close:
         hint["firming"] = True
     return hint, close
@@ -111,10 +111,18 @@ def card_hint_more(view: BotView, engine: BiddingEngine, first: CardChoice,
     more = choose_card(view, engine, replace(difficulty(10), samples=HINT_MORE), rng)
     if more.samples and more.layouts:
         choice = merge(first, more, view)
-    return _hint(view, choice)
+    return _hint(view, choice, engine)
 
 
-def _hint(view: BotView, choice: CardChoice) -> dict:
+def _safe(fn, *args) -> dict | None:
+    """A hint's reason, or None if working it out fails: the reason is extra, and the hint must still arrive."""
+    try:
+        return fn(*args)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _hint(view: BotView, choice: CardChoice, engine: BiddingEngine | None = None) -> dict:
     if not (choice.samples and choice.made):  # one legal card, or no layouts: the bot's pick as it stands
         return {"type": "hint", "phase": PLAYING, "seat": view.seat, "card": choice.card, "equal": [],
                 "samples": choice.samples}
@@ -141,6 +149,9 @@ def _hint(view: BotView, choice: CardChoice) -> dict:
             declaring = same_side(view.seat, view.declarer)
             hint["extra"] = {"label": f"{view.contract.level + 7} tricks" if declaring else "Down 2", "odds": shown}
     hint["goal"] = "make" if same_side(view.seat, view.declarer) else "beat"
+    why = _safe(reasons.card_reason, view, choice, card, engine) if isinstance(view, BotView) else None  # tests pass stand-ins
+    if why:
+        hint["why"] = why
     if choice.signal and card == choice.card:
         hint["signal"] = signals.words(choice.signal, you=True)
     elif choice.lead:  # at the opening lead every choice is the method's card in its suit: name the hinted one's rule
@@ -433,9 +444,14 @@ class Table:
         seat = self.seat_to_act()
         if self.phase == BIDDING:
             dec = self.engine.choose(self.hands[seat], self.auction, self.score, self.vulnerability)
-            return {"type": "hint", "phase": BIDDING, "call": dec.call,
+            hint = {"type": "hint", "phase": BIDDING, "call": dec.call,
                     "text": dec.text,
                     "convention": dec.rule.module if dec.rule else None}
+            why = None if dec.note else _safe(reasons.bid_reason, self.engine, self.hands[seat], self.auction,
+                                              dec.call, dec.rule)
+            if why:  # the call the system tries first that this hand doesn't fit (a part-score note says it all)
+                hint["why"] = why
+            return hint
         return view_for(self.play, self.auction, self.contract, self.vulnerability, seat, self.signals,
                         self.leads)
 

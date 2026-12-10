@@ -19,7 +19,7 @@ async function withServer(moment, fn) {
   const data = fs.mkdtempSync(path.join(os.tmpdir(), "bridge-shots-"));
   const p = port++;
   const server = spawn(python, [path.join(here, "serve.py"), path.join(here, "demo.json"), moment, String(p), data], {
-    cwd: path.join(here, "..", ".."), stdio: ["ignore", "pipe", "inherit"] });
+    cwd: path.join(here, "..", ".."), stdio: ["ignore", "pipe", "inherit"], detached: true }); // its own group, see below
   const token = await new Promise((ok, fail) => {
     let buf = "";
     server.stdout.on("data", (d) => { buf += d; const m = buf.match(/TOKEN (\S+)/); if (m) ok(m[1]); });
@@ -32,7 +32,7 @@ async function withServer(moment, fn) {
   }
   try { await fn(base, token); } finally {
     const gone = new Promise((r) => server.once("exit", r));
-    server.kill();
+    process.kill(-server.pid); // the whole group: a solver worker left behind would hold the pipe and keep Node waiting
     await gone; // before its data goes
     fs.rmSync(data, { recursive: true, force: true });
   }
@@ -57,6 +57,14 @@ async function open(browser, base, token) {
 
 const click = (loc) => loc.first().evaluate((el) => el.click());
 
+// The app opens on the home screen, so a table moment is reached the way a player gets back to it: Play under Your
+// tables.
+async function sit(browser, base, token) {
+  const page = await open(browser, base, token);
+  await click(page.locator(".your-tables").getByRole("button", { name: "Play" }));
+  return page;
+}
+
 async function hint(page, wait) {
   await click(page.getByRole("button", { name: "Hint" }));
   await page.locator(".hinted").first().waitFor({ timeout: 30000 });
@@ -70,14 +78,14 @@ async function hint(page, wait) {
   const shot = (page, name) => page.screenshot({ path: path.join(out, `${name}.png`) });
 
   await withServer("bid", async (base, token) => {
-    const page = await open(browser, base, token);
+    const page = await sit(browser, base, token);
     await page.getByText("Your call").first().waitFor({ timeout: 30000 });
     await hint(page);
     await shot(page, "bidding");
   });
 
   await withServer("play", async (base, token) => {
-    const page = await open(browser, base, token);
+    const page = await sit(browser, base, token);
     await page.getByText(/^(Your card|Play from)/).first().waitFor({ timeout: 30000 });
     await hint(page, /Makes|Beats/);
     await shot(page, "play");

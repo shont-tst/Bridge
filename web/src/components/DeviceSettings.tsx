@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { deviceName } from "../connection";
-import { botsHere, offlineReady, offlineSupported, onOfflineProgress, onSpeedChecked, prepareOffline, setBotsHere, speedVsServer } from "../offline";
-import { PlayLocallyInfo } from "./Explain";
+import { checkSpeedNow, offlineReady, offlineSupported, onOfflineProgress, onSpeedChecked, SLOWER, speedVsServer } from "../offline";
+import { WhereItRunsInfo } from "./Explain";
 import type { Prefs } from "../prefs";
 
 /** Choices kept on this phone or tablet only: they change nothing for the other players. */
@@ -33,24 +33,24 @@ export default function DeviceSettings({ prefs, onPrefs }: { prefs: Prefs; onPre
           <span className="muted">Spades black, hearts red, diamonds blue, clubs green.</span>
         </span>
       </label>
+      <WhereItRuns />
     </>
   );
 }
 
-/** "This iPhone thinks at 1.5× the server's speed.", from the monthly speed check (offline.ts). */
+/** "This iPhone thinks at 1.5× the server's speed.", from the latest speed check (offline.ts). Near the cutoff (1×) it
+ * shows two decimals, so 0.97× never reads as 1× beside "The server plays the bots". */
 export function speedLine(ratio: number, device: string): string {
-  const r = Math.round(ratio * 10) / 10;
-  return r >= 0.9 && r <= 1.1 ? `This ${device} thinks at about the server's speed.` : `This ${device} thinks at ${r}× the server's speed.`;
+  const r = Math.abs(ratio - 1 / SLOWER) < 0.1 ? Math.round(ratio * 100) / 100 : Math.round(ratio * 10) / 10;
+  return r < 0.1 ? `This ${device} thinks at under 0.1× the server's speed.` : `This ${device} thinks at ${r}× the server's speed.`;
 }
 
-/** Where bot tables are played, in the ☰ menu: on this phone (the default, and the only way with no internet) or on
- * the server. A change applies at the end of the board (App.tsx moves the table). `server` says why this table is on
- * the server for now although the box is ticked: another person is at it, or an invite is out. */
-export function BotsHere({ server }: { server?: string }) {
-  const [here, setHere] = useState(botsHere);
+/** Where the bots, hints and review run, chosen by the app from the speed check (as the app opens, at a table an hour on, and when the charger goes in or out): shown, not a switch. */
+function WhereItRuns() {
   const [ready, setReady] = useState(offlineReady);
   const [got, setGot] = useState(0);
   const [speed, setSpeed] = useState(speedVsServer);
+  const [again, setAgain] = useState<"checking" | "failed" | null>(null);
   const device = deviceName() || "device";
   useEffect(() => onSpeedChecked(() => setSpeed(speedVsServer())), []);
   useEffect(() => {
@@ -58,41 +58,43 @@ export function BotsHere({ server }: { server?: string }) {
       setGot(done);
       if (done >= 1) setReady(offlineReady());
     });
-    if (here && !offlineReady()) void prepareOffline().then(() => setReady(offlineReady()));
     return () => void off();
-  }, [here]);
+  }, []);
   if (!offlineSupported()) return null;
+  const fast = speed != null && speed >= 1 / SLOWER;
+  // Check again: a new speed check right away (one also runs as the app opens, at a table an hour on, and when the charger goes in or out)
+  const recheck = () => {
+    setAgain("checking");
+    void checkSpeedNow().then((ok) => {
+      setSpeed(speedVsServer());
+      setAgain(ok ? null : "failed");
+    });
+  };
   return (
-    <>
-      <label className="toggle">
-        <input
-          type="checkbox"
-          checked={here}
-          onChange={(e) => {
-            setBotsHere(e.target.checked);
-            setHere(e.target.checked);
-          }}
-        />
-        <span>
-          <strong>Play locally (without internet)</strong> <PlayLocallyInfo device={device} />
-          <br />
-          <span className="muted">
-            {!here
-              ? `The server plays the bots. This ${device} takes over if the internet drops.`
-              : server && ready
-                ? server
-                : ready
-                  ? `Bots play on this ${device}, with or without internet.`
-                  : `Getting ready to play without internet… ${Math.round(got * 100)}%`}
-          </span>
-          {speed != null && (
-            <>
-              <br />
-              <span className="muted">{speedLine(speed, device)}</span>
-            </>
-          )}
-        </span>
-      </label>
-    </>
+    <div className="where-runs">
+      <strong>Bots and hints</strong> <WhereItRunsInfo device={device} />
+      <br />
+      <span className="muted">
+        {speed == null
+          ? `The server plays the bots until this ${device} checks its speed, a few seconds after the app opens.`
+          : fast
+            ? `${speedLine(speed, device)} It plays the bots, hints and review itself. With other people at the table, the server plays the bots.`
+            : `${speedLine(speed, device)} The server plays the bots, hints and review while it has room.`}{" "}
+        {again === "checking" ? (
+          "Checking…"
+        ) : (
+          <>
+            {again === "failed" && "Couldn't check. "}
+            <button className="link" onClick={recheck}>
+              {speed == null ? "Check now" : "Check again"}
+            </button>
+          </>
+        )}
+      </span>
+      <br />
+      <span className="muted">
+        {ready ? "Ready to play without internet." : `Getting ready to play without internet… ${Math.round(got * 100)}%`}
+      </span>
+    </div>
   );
 }

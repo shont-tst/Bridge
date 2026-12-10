@@ -38,6 +38,7 @@ class CardChoice:
     layouts: dict[str, list[float]] = field(default_factory=dict)  # each card's tricks (+ goal bonus), layout by layout
     signal: dict | None = None  # what the card told partner, at a table that plays signals (signals.describe)
     lead: str | None = None  # at the opening lead, the Standard leads rule the card follows (leads.WORDS)
+    deals: list[dict[str, list[str]]] = field(default_factory=list)  # the layouts, in the same order as `layouts`
 
 
 def _signal(view: BotView, choice: CardChoice) -> CardChoice:
@@ -144,12 +145,12 @@ def _choose(view: BotView, engine: BiddingEngine | None, diff: Difficulty, rng: 
         best = max(scores.values())
         top = [c for c in legal if scores[c] >= best - 1e-9]
         card = min(top, key=lambda c: (rank_value(c), RANKS.index(c[1])))
-        return _signal(view, CardChoice(card, scores, n, "best average", made, per_layout))
+        return _signal(view, CardChoice(card, scores, n, "best average", made, per_layout, deals=deals))
     options = _options(legal, per_layout, prune=rng.random() < diff.notice) if diff.group else legal
     m = max(scores[o] for o in options)
     weights = [math.exp((scores[o] - m) / diff.temperature) for o in options]
     card = rng.choices(options, weights=weights)[0]
-    choice = CardChoice(card, scores, n, "softmax", made, per_layout)
+    choice = CardChoice(card, scores, n, "softmax", made, per_layout, deals=deals)
     return _signal(view, choice) if diff.group else choice
 
 
@@ -174,7 +175,7 @@ def merge(a: CardChoice, b: CardChoice, view: BotView | None = None) -> CardChoi
     best = max(scores.values())
     top = [c for c in scores if scores[c] >= best - 1e-9]
     card = min(top, key=lambda c: (rank_value(c), RANKS.index(c[1])))
-    merged = CardChoice(card, scores, n, a.reason, made, layouts)
+    merged = CardChoice(card, scores, n, a.reason, made, layouts, deals=a.deals + b.deals)
     merged.lead = a.lead if card == a.card else b.lead if card == b.card else None
     return _signal(view, merged) if view is not None else merged
 

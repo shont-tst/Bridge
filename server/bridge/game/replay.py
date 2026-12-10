@@ -7,7 +7,7 @@ again" send one, and Your mistakes (puzzles.py) builds one for each puzzle with 
 in `puzzle`. A replay never goes into My stats.
 
 Judging a puzzle's answer (`judge_card`, `judge_call`) uses the review's own measures: a card is right when it isn't
-clearly worse on the odds than the best card there (the review's Mistake line, `odds.MARGIN`), and a call is right
+clearly worse on the odds than the best card there (the review's Mistake line, `verdict.CLEAR`), and a call is right
 when it is the system's call.
 """
 from __future__ import annotations
@@ -23,7 +23,8 @@ from ..bots.player import BotPlayer
 from ..core.auction import Auction
 from ..core.cards import SEATS, Hand, side
 from ..solver import solve_all_boards
-from .odds import MARGIN, SAMPLES, card_odds
+from .odds import SAMPLES, card_odds
+from .verdict import CLEAR
 from .table import BIDDING, PLAYING, Table
 
 VULS = ("None", "NS", "EW", "Both")
@@ -128,7 +129,7 @@ def judge_card(spec: dict, facts: dict, card: str) -> dict:
     original = p["card"]
     best = max(pct, key=lambda c: (pct[c], c == card)) if pct else (p.get("odds") or {}).get("best", original)
     if pct and card in pct:
-        right = pct[card] + MARGIN > pct[best]
+        right = pct[card] + CLEAR > pct[best]  # anything short of a Mistake counts right
     else:  # no odds to go on: the card that was best with all cards seen
         right = card in (p.get("best") or [])
     shown = card if right else best

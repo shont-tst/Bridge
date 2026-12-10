@@ -46,12 +46,13 @@ On an iPad, from a demo account (the player and the bots' names are made up).
 - **Learning:** Learn to play for newcomers (seven short steps, skipping what you know from games like Hearts or
   Spades) and a lesson with practice deals for each convention, for opening leads and for signals, all on one Learn &
   practice page from the home screen; and hints: the system's call, or a card with how often it makes or beats the
-  contract.
+  contract, and why when a simple reason fits (an opponent who has shown out and would ruff, trumps still to draw, a finesse, partner's suit on defense).
 - **Review after every board:** a few lines sum the board up (par, your play, your bidding, the second table) above
   the four hands, and each opens in full:
-  - **Cards that cost a trick**, found by solving the deal with every card seen, each marked **Mistake** (the worse
-    bet at the time, with the odds of both cards on the layouts you could see) or **Unlucky** (a good bet that the
-    cards beat). It also notes a trick the other side gave back.
+  - **Cards that cost a trick**, found by solving the deal with every card seen, each marked **Mistake** (clearly the
+    worse bet at the time, by 25 points or more on the layouts you could see, with a link to the rule of thumb it
+    broke when one fits), **Close call** (a little worse), **Needs a guess** (the better card needed a right guess
+    later too) or **Unlucky** (a good bet that the cards beat). It also notes a trick the other side gave back.
   - **Bidding:** every call that left the system, marked **Helped** or **Cost** in points, judged over many deals like
     this one, with a note such as "No harm this time" when this deal went the other way.
   - **Second table:** the same deal played again with the strongest bot in your seat and the other seats as they
@@ -73,8 +74,10 @@ On an iPad, from a demo account (the player and the bots' names are made up).
 - **AI coach:** connect your own AI assistant (such as Claude or ChatGPT) to talk boards through and find patterns
   across many boards.
 - Sign-in with passkeys, friends, invites, feedback and an owner's Admin page.
-- **Play locally:** bot tables can run on the phone itself (the same Python game, in the browser through Pyodide),
-  so they work with no internet. Two phones on a Wi-Fi with no internet can pair with QR codes.
+- **On the device or the server, automatically:** a phone about as fast as the server plays its bot tables itself (the
+  same Python game, in the browser through Pyodide), so they work with no internet, and at tables with other people
+  it works out its own player's hints, review odds and second table. Slower devices play on the server. Two phones on
+  a Wi-Fi with no internet can pair with QR codes.
 
 ## Running it
 
@@ -122,6 +125,7 @@ locally and files no feedback issues.
 | `BRIDGE_BOT_DELAY` | 0.7 | Seconds between bot actions, so people can follow |
 | `BRIDGE_SOLVER_WORKERS` | one per CPU | Solver processes; normally left unset, since it follows the container's CPUs |
 | `BRIDGE_SECOND_BACKFILL` | 1 | Saved boards from before the second table get one, once, in the background; 0 skips it |
+| `BRIDGE_REVIEW_FILL` | 1 | Saved boards reviewed before Why lines, Needs a guess and rules of thumb get them, once, in the background (after the second tables); 0 skips it |
 | `BRIDGE_RULES_RECHECK` | 1 | After a change of the bidding rules, saved boards' reviews are checked against them once, in the background; 0 skips it |
 | `BRIDGE_SPEED_DAILY` | 1 | The speed check runs after each start and daily at 4 AM Pacific, for the Admin Load tab; 0 skips it |
 | `BRIDGE_DDS_THREADS` | all cores | Cap the solver's threads (and memory) |

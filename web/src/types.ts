@@ -77,11 +77,14 @@ export interface CardReview {
   back?: number; // tricks the other side gave straight back (netted out: the review charges `lost - back`)
   given_back?: { card: string; by: Seat; seat: Seat }; // the other side's card that gave it back
   later_back?: { card: string; by: Seat; seat: Seat; trick: number }; // the other side gave it back by the next trick (not netted)
+  why?: Why; // a winner an opponent ruffed: why it cost the trick
   // judged only on what the player could see, over sampled layouts of the hidden cards.
   // tricks: the side's total it could have had with all cards seen; played/best_pct: % of layouts each card reaches it
   // (null tricks: older boards, where the % is for making or beating the contract). better: `best` was clearly better
   odds?: { goal: "make" | "beat"; samples: number; tricks?: number | null; played: number; best: string; best_pct: number; better?: boolean;
-    hindsight?: string | null; hindsight_pct?: number | null }; // the best card with all cards seen, and its %
+    hindsight?: string | null; hindsight_pct?: number | null; // the best card with all cards seen, and its %
+    guess?: boolean; guess_pct?: number }; // `best` works that often only with a right guess later (server odds.later_guess)
+  rule?: string; // a Mistake's rule of thumb, when the cards show one applied (server game/rules.py)
 }
 
 export interface BidReview {
@@ -277,7 +280,7 @@ export interface RubberState {
 }
 
 export type Hint =
-  | { type: "hint"; phase: "bidding"; call: string; text: string; convention: string | null }
+  | { type: "hint"; phase: "bidding"; call: string; text: string; convention: string | null; why?: Why }
   | {
       type: "hint";
       phase: "playing";
@@ -292,7 +295,11 @@ export type Hint =
       decision?: string; // board/decision: a firmer answer to a hint the player hid stays hidden
       firming?: boolean; // a close call: the first layouts' answer, with more layouts on the way
       firmer?: boolean; // that answer over the extra layouts, replacing the first one
+      why?: Why; // the reason, when one of the checks in bots/reasons.py fits
     };
+
+// A reason for a hint or a costly card (server bots/reasons.py): "{seat}" in the text is the seat's name
+export type Why = { text: string; seat: Seat | null };
 
 export interface RoomState {
   type: "state";

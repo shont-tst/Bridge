@@ -18,23 +18,22 @@ import time
 from .bidpath import add_outcomes, verdict
 from .core.cards import partner
 from .game.replay import COME_BACK, RETIRE
+from .game.rules import RULES, rule_of
+from .game.verdict import verdict as verdict_of
 
 SEP = "~"  # between a board's key and the decision: "<board key>~c12" (the 13th card), "<board key>~b3" (the 4th call)
 
 
 def is_mistake(c: dict) -> bool:
-    """A card the review marks Mistake (as ReviewPanel's isMistake): another card was clearly the better bet."""
-    o = c.get("odds")
-    if not o:
-        return False
-    if o.get("better") is not None:
-        return bool(o["better"])
-    return o.get("best") != c.get("card") and (o.get("best_pct") or 0) > (o.get("played") or 0)
+    """A card the review marks Mistake (game/verdict.py): another card was clearly the better bet. Close calls and
+    cards that needed a later guess aren't puzzles."""
+    return verdict_of(c) == "mistake"
 
 
 def spots(rec: dict, seat: str) -> list[dict]:
     """The decisions on a saved board that make puzzles for the player in `seat`: their calls tagged Cost and their
-    cards marked Mistake (still charged after any the other side gave straight back), in the order they were made."""
+    cards marked Mistake (still charged after any the other side gave straight back), in the order they were made.
+    A card carries the rule of thumb it broke, when one fits (game/rules.py), so it can be practiced by rule."""
     review = rec.get("review") or {}
     out = []
     for b in review.get("bidding") or []:
@@ -44,7 +43,8 @@ def spots(rec: dict, seat: str) -> list[dict]:
                 out.append({"kind": "call", "index": b["index"]})
     for i, c in enumerate((review.get("play") or {}).get("cards") or []):
         if c.get("by") == seat and c.get("lost", 0) - c.get("back", 0) > 0 and is_mistake(c):
-            out.append({"kind": "card", "index": i})
+            rule = rule_of(rec, i, c)
+            out.append({"kind": "card", "index": i, **({"rule": rule} if rule else {})})
     return out
 
 
@@ -81,19 +81,22 @@ class Puzzles:
     def _progress(self, user_id: str) -> dict[str, dict]:
         return dict(self.store.query("puzzles", user_id))
 
-    def queue(self, user_id: str, now: float | None = None, kinds: set[str] | None = None) -> list[str]:
+    def queue(self, user_id: str, now: float | None = None, kinds: set[str] | None = None,
+              rule: str | None = None) -> list[str]:
         """The puzzles waiting now, in order: new ones from the newest board down, then the ones coming back (soonest
-        due first), so a session doesn't open on the same puzzles again and again. `kinds`: only those (KINDS)."""
-        return [pid for pid, _ in self._waiting(user_id, now) if kinds is None or _ in kinds]
+        due first), so a session doesn't open on the same puzzles again and again. `kinds`: only those (KINDS);
+        `rule`: only cards that broke that rule of thumb (game/rules.py)."""
+        return [pid for pid, k, r in self._waiting(user_id, now)
+                if (kinds is None or k in kinds) and (rule is None or r == rule)]
 
-    def _waiting(self, user_id: str, now: float | None = None) -> list[tuple[str, str]]:
-        """(puzzle id, kind) for every puzzle waiting now, in queue order."""
+    def _waiting(self, user_id: str, now: float | None = None) -> list[tuple[str, str, str | None]]:
+        """(puzzle id, kind, rule or None) for every puzzle waiting now, in queue order."""
         now = time.time() if now is None else now
         progress = self._progress(user_id)
         back, new = [], []
         for f in sorted(self.accounts.facts(user_id), key=lambda f: -(f.get("at") or 0)):
             for spot in f.get("puzzles") or []:
-                pid = (puzzle_id(f["key"], spot), kind_of(f, spot))
+                pid = (puzzle_id(f["key"], spot), kind_of(f, spot), spot.get("rule"))
                 p = progress.get(pid[0])
                 if p is None:
                     new.append(pid)
@@ -105,7 +108,8 @@ class Puzzles:
         """For the home screen and the AI coach: how many are waiting, and how the player has done with them."""
         progress = self._progress(user_id)
         waiting = self._waiting(user_id)
-        return {"waiting": len(waiting), "kinds": {k: sum(1 for _, x in waiting if x == k) for k in KINDS},
+        return {"waiting": len(waiting), "kinds": {k: sum(1 for _, x, _r in waiting if x == k) for k in KINDS},
+                "rules": {r: n for r in RULES if (n := sum(1 for *_, x in waiting if x == r))},
                 "tried": len(progress),
                 "right": sum(p.get("right", 0) for p in progress.values()),
                 "wrong": sum(p.get("wrong", 0) for p in progress.values()),
@@ -127,7 +131,7 @@ class Puzzles:
             add_outcomes(rec)  # boards from before 1.88 work theirs out when read, as My stats does
         except Exception:
             pass
-        if {"kind": kind, "index": index} not in spots(rec, seat):
+        if not any(x["kind"] == kind and x["index"] == index for x in spots(rec, seat)):
             return None
         review = rec.get("review") or {}
         calls = list(rec.get("calls") or [])

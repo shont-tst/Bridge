@@ -134,8 +134,24 @@ def test_a_partner_joins_and_errors_go_to_the_phone_that_asked():
     asyncio.run(go())
 
 
-def test_the_helper_works_out_hints_and_odds_ahead_without_holding_up_the_game():
+def _like_the_browser(loop: asyncio.AbstractEventLoop) -> None:
+    """Pyodide's event loop: executors are ignored, and run_in_executor runs the call at once, in place."""
+    def run_in_executor(executor, fn, *args):
+        f = loop.create_future()
+        try:
+            f.set_result(fn(*args))
+        except BaseException as exc:
+            f.set_exception(exc)
+        return f
+    loop.run_in_executor = run_in_executor
+    loop.set_default_executor = lambda executor: None
+
+
+@pytest.mark.parametrize("browser", [False, True])
+def test_the_helper_works_out_hints_and_odds_ahead_without_holding_up_the_game(browser):
     async def go():
+        if browser:
+            _like_the_browser(asyncio.get_running_loop())
         host, phones, saved, jobs = _host(helper=True, settings={"difficulty": 3, "scoring": "duplicate"})
         assert isinstance(host.executor, HelperExecutor) and host.room.ahead
         await host.receive(1, json.dumps({"type": "join", "name": "Pat", "solo": True}))
@@ -153,7 +169,14 @@ def test_the_helper_works_out_hints_and_odds_ahead_without_holding_up_the_game()
                 await host.receive(1, json.dumps({"type": "call", "call": t.hint(seat)["call"]}))
             elif not asked:
                 asked = True
+                await host.receive(1, json.dumps({"type": "ping"}))  # the table answers while the hint thinks
                 await host.receive(1, json.dumps({"type": "hint"}))
+                await host.receive(1, json.dumps({"type": "ping"}))
+                assert phones[1].last("pong")
+                for _ in range(200):
+                    await asyncio.sleep(0)
+                    if phones[1].last("hint"):
+                        break
                 assert phones[1].last("hint")["card"]
             else:
                 await host.receive(1, json.dumps({"type": "play", "card": t.play.legal_cards()[0]}))
@@ -186,3 +209,137 @@ def test_a_hint_for_a_card_already_played_is_dropped_before_it_starts():
     assert first.result() == "first" and a.exception() is not None and sent == [1, 3]
     ex.done(3, pickle.dumps((True, "tapped")))
     assert b.result() == "tapped"
+
+
+def test_feedback_from_the_table_gets_its_report_from_the_phone():
+    async def go():
+        host, phones, _ = _host(settings={"difficulty": 3})
+        await host.receive(1, json.dumps({"type": "join", "name": "Avery", "solo": True}))
+        board = host.room.table.board
+        rep = json.loads(host.report(json.dumps({"board": {"room": "HOME", "board": board}})))
+        assert rep["about"]["board"] == board and len(rep["about"]["hands"]) == 4
+        assert "error" in json.loads(host.report(json.dumps({"board": {"board": 999}})))
+    asyncio.run(go())
+
+
+def test_the_reviews_odds_go_to_the_helper():
+    from bridge.game.room import review_odds
+    from bridge.local import AHEAD
+    assert review_odds in AHEAD  # seconds of work after a board that the next board's calls mustn't wait for
+
+
+def test_a_helper_that_stops_answering_leaves_the_work_to_the_game(monkeypatch):
+    """A browser can stop the helper's worker without a word (an iPad short of memory): a tapped hint mustn't wait for
+    it forever."""
+    import bridge.local as local
+    monkeypatch.setattr(local, "HELPER_WAIT", 0.05)
+
+    async def go():
+        sent = []
+        ex = HelperExecutor(lambda n, call: sent.append(n))  # a helper that never answers
+        from bridge.game.room import at
+        from bridge.solver import WARM, Job
+        a = ex.submit(at, Job(WARM), local.averages_ahead, None)  # odd arguments: it fails, but it does come back
+        b = ex.submit(at, Job(WARM), local.card_hint_first, None, None, None)
+        assert sent == [1] and not a.done() and not b.done()
+        await asyncio.sleep(0.1)
+        assert a.done() and b.done() and ex.gone and ex.busy is None and not ex.waiting
+        c = ex.submit(at, Job(WARM), local.card_hint_first, None, None, None)  # from now on, done here at once
+        assert c.done() and sent == [1]
+        ex.done(1, b"late")  # the helper waking up later changes nothing
+
+    asyncio.run(go())
+
+
+def test_feedback_from_the_table_says_what_the_background_engine_is_doing():
+    async def go():
+        host, phones, saved, jobs = _host(helper=True, settings={"difficulty": 3})
+        await host.receive(1, json.dumps({"type": "join", "name": "Pat", "solo": True}))
+        about = json.loads(host.report(json.dumps({"board": {"board": host.room.table.board}})))["about"]
+        assert "helper" in about
+        from bridge.feedback import about_details, clean_report
+        assert "**Background engine:**" in about_details(clean_report(about))
+
+    asyncio.run(go())
+
+
+def test_a_helper_whose_engine_fails_hands_its_work_back_at_once():
+    """The helper's Python itself failed (say DDS ran out of memory in the browser): the game takes over straight away,
+    rather than waiting for an answer that will never come."""
+    import bridge.local as local
+
+    async def go():
+        sent = []
+        ex = HelperExecutor(lambda n, call: sent.append(n))
+        from bridge.game.room import at
+        from bridge.solver import WARM, Job
+        a = ex.submit(at, Job(WARM), local.card_hint_first, None, None, None)
+        b = ex.submit(at, Job(WARM), local.card_hint_first, None, None, None)
+        ex.failed(sent[0], "RuntimeError: memory access out of bounds")
+        assert a.done() and b.done() and ex.gone and "out of bounds" in ex.why
+
+    asyncio.run(go())
+
+
+def test_work_that_cant_be_handed_to_the_helper_is_done_here():
+    """Handing a job to the helper failed (the page's bridge to it broke): the game does the work, rather than
+    leaving a hint waiting for good."""
+    import bridge.local as local
+
+    async def go():
+        def broken(n, call):
+            raise TypeError("call.toJs is not a function")
+        ex = HelperExecutor(broken)
+        from bridge.game.room import at
+        from bridge.solver import WARM, Job
+        local.AHEAD.add(len)  # any job the helper would do
+        try:
+            f = ex.submit(at, Job(WARM), len, "abc")
+            assert f.done() and f.result() == 3 and ex.gone and "toJs" in ex.why
+        finally:
+            local.AHEAD.discard(len)
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("browser", [False, True])
+def test_the_self_check_says_whether_helper_work_runs_in_the_helper(browser):
+    import bridge.local as local
+
+    async def go():
+        loop = asyncio.get_running_loop()
+        if browser:
+            _like_the_browser(loop)
+        host = None
+
+        def to_helper(n, call):
+            def run():
+                local.ROLE = "helper"  # as in the helper's own worker
+                try:
+                    answer = helper_run(call)
+                finally:
+                    local.ROLE = "game"
+                host.helper_done(n, answer)
+            loop.call_soon(run)
+
+        host = LocalHost(lambda conn, text: None, helper=to_helper, settings={"difficulty": 3})
+        out = json.loads(await host.self_check())
+        assert out["ok"] and out["where"] == "helper"
+        bare = LocalHost(lambda conn, text: None, settings={"difficulty": 3})
+        assert json.loads(await bare.self_check()) == {**json.loads(await bare.self_check()), "ok": False, "why": "no helper on this device"}
+
+    asyncio.run(go())
+
+
+def test_the_self_check_fails_when_helper_work_runs_in_place():
+    """What the check exists to catch: on a loop like the browser's, without LocalHost sending the work on itself."""
+    import bridge.local as local
+
+    async def go():
+        loop = asyncio.get_running_loop()
+        host = LocalHost(lambda conn, text: None, helper=lambda n, call: None, settings={"difficulty": 3})
+        _like_the_browser(loop)  # put back what LocalHost replaced: work runs in place again
+        out = json.loads(await host.self_check())
+        assert not out["ok"] and out["where"] == "game" and "game's own engine" in out["why"]
+
+    asyncio.run(go())

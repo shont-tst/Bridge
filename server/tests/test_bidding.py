@@ -368,6 +368,23 @@ class TestBlackwood:
         auction = ("1S", "P", "3S", "P", "4N", "P", "5H", "P")
         assert bid("AKJ52.KQ4.KQ7.Q2", *auction) == "6S"
 
+    def test_asker_still_places_the_contract_when_they_double_the_answer(self):
+        # player feedback: 1♣ P 2♠ P 2NT P 4NT P 5♣ P 5NT P 6♥ (2 kings) X: the 6♥ answer was artificial, so the
+        # asker must not pass and leave partner in 6♥ doubled
+        auction = ("1C", "P", "2S", "P", "2N", "P", "4N", "P", "5C", "P", "5N", "P", "6H", "X")
+        assert bid("AQJ76.A3.A.AT862", *auction, dealer="E") != "P"
+
+
+class TestPenaltyDoubleLeftIn:
+    def test_no_takeout_of_a_double_of_their_artificial_answer(self):
+        # same auction: partner's double of the artificial 6♥ is for penalty (or the lead), not takeout
+        auction = ("1C", "P", "2S", "P", "2N", "P", "4N", "P", "5C", "P", "5N", "P", "6H", "X", "P")
+        assert bid("832.Q94.T7432.K9", *auction, dealer="E") == "P"
+
+    def test_weak_hand_leaves_in_a_penalty_double_of_1nt(self):
+        # sweep seed 3879: 1NT X P, 4-3-3-3 with 5 HCP: 1NT doubled goes four down, 2♥ makes
+        assert bid("Q96.8642.A86.T53", "1N", "X", "P", dealer="W") == "P"
+
 
 class TestEngineProperties:
     def test_random_auctions_complete_legally(self):

@@ -91,6 +91,14 @@ export function sortFan(cards: string[], trump?: string): string[] {
   );
 }
 
+/** A hint's or review's reason (server bots/reasons.py) in words: "{seat}" is the seat it names, given its name
+ * here ("You" for the player, with "was" as "were"). */
+export function whyText(why: { text: string; seat?: Seat | null }, name: (s: Seat) => string, me?: Seat): string {
+  if (!why.seat) return why.text;
+  if (why.seat === me) return why.text.replace("{seat} was", "You were").replace("{seat}", "You");
+  return why.text.replace("{seat}", name(why.seat));
+}
+
 export function partnerOf(s: Seat): Seat {
   return ({ N: "S", S: "N", E: "W", W: "E" } as const)[s];
 }

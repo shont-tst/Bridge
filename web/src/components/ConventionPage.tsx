@@ -17,7 +17,7 @@ export default function ConventionPage({ id, practicing, onPractice, onBack, hom
 }) {
   const [page, setPage] = useState<Page | null>(null);
   useEffect(() => {
-    fetch(rule ? `/api/rules/${id}` : `/api/conventions/${id}`).then((r) => r.json()).then(setPage).catch(() => {});
+    fetch(rule ? `/api/rules/${encodeURIComponent(id)}` : `/api/conventions/${encodeURIComponent(id)}`).then((r) => r.json()).then(setPage).catch(() => {});
   }, [id, rule]);
 
   return (

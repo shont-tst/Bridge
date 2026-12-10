@@ -102,6 +102,13 @@ export function HintsInfo() {
         Cards listed as "as good" did just as well. When the best cards make (or beat) the contract about equally
         often, the hint goes by one trick more, as the review does, and shows them on a second line ("But for an extra trick").
       </p>
+      <p>
+        <strong>Why:</strong> when a simple reason fits, the hint says it, such as an opponent who has shown out of a
+        suit and would ruff it, trumps still to draw, a finesse that works when one opponent holds the honor, or on
+        defense partner's suit or a trump lead to stop dummy's ruffs. It checks the reason on the same layouts, so it never peeks at
+        hidden cards. <SuitText text={'A bidding hint may say why not a nearby call ("Not 2♦: that shows 6–10 HCP, and you have 11").'} />{" "}
+        Most hints have no reason line.
+      </p>
       {ODDS_MARGIN}
       <p>The review counts how many hints you used on each board.</p>
     </Info>
@@ -129,8 +136,17 @@ export function ReviewInfo() {
       </p>
       <ul>
         <li>
-          <span className="tag mistake">Mistake</span> another card did at least 10 points better on those odds, so it was
-          the better bet.
+          <span className="tag mistake">Mistake</span> another card did at least 25 points better on those odds, so it was
+          clearly the better bet. When the cards show a rule of thumb applied, such as second hand low, the review names
+          it, and the rule has a short page in Learn &amp; practice.
+        </li>
+        <li>
+          <span className="tag close">Close call</span> another card did 10 to 24 points better: a little better, but not
+          counted as a mistake.
+        </li>
+        <li>
+          <span className="tag close">Needs a guess</span> another card did at least 25 points better, but only if you
+          also guessed right at your next decision in the hand. Not counted as a mistake.
         </li>
         <li>
           <span className="tag unlucky">Unlucky</span> the card played was as good a bet or better; the cards just lay badly
@@ -139,9 +155,14 @@ export function ReviewInfo() {
       </ul>
       <p>
         <strong>Margin of error:</strong> the percentages come from 100 layouts, so each can be off by up to about 10
-        points either way (less near 0% or 100%). That's why a card has to be 10 points better to count as a Mistake.
-        When the card played is within 20 points of the best, the app deals 200 more layouts, which narrows the margin
-        to about 6 points. The tricks with all cards face up are exact.
+        points either way (less near 0% or 100%). That's why a card has to be 10 points better before the review calls it
+        anything but unlucky. When the card played is within 35 points of the best, the app deals 200 more layouts, which
+        narrows the margin to about 6 points. The tricks with all cards face up are exact.
+      </p>
+      <p>
+        <strong>Needs a guess</strong> is worked out after the board: on the layouts where the better card works, the app
+        plays on with every other card seen until your side's next real choice, and counts only the card you could pick
+        there without seeing the hidden hands.
       </p>
       <p>
         <strong>Bidding</strong> lists your side's calls that differ from the system's call with that hand. A sensible
@@ -346,32 +367,31 @@ export function LevelInfo({ hands }: { hands: number }) {
   );
 }
 
-export function PlayLocallyInfo({ device }: { device: string }) {
+export function WhereItRunsInfo({ device }: { device: string }) {
   return (
-    <Info title="How playing locally works">
+    <Info title="Where bots and hints run">
       <p>
-        Your games with bots run on this {device} itself, so you can play anywhere, even with no internet: on the boat or
-        on a plane. The bots, hints and review are the same as on the server.
+        The app picks the quickest place for the thinking. When the app opens, and at a table an hour or more after the
+        last check, this {device} and the server time the same bot thinking, for a few seconds in the background. 2× means this {device} thinks twice as fast as the
+        server: at 1× or more it plays the bots itself. In Chrome and Edge it checks again when a laptop goes on or
+        off its charger. Check again runs it now.
       </p>
       <p>
-        <strong>With internet,</strong> your boards still go to My stats, your AI coach can see the table, and your other
-        devices can pick up where you left off. Inviting a friend moves the table to the server so they can join. It
-        comes back to this {device} once you're the only one at it again.
+        <strong>Faster or the same:</strong> your games with bots run on this {device}, with or without internet:
+        on the boat or on a plane. At tables with other people the server plays the bots, since they hold cards you
+        can't see, and this {device} works out your hints, your cards' odds and your second table.
       </p>
       <p>
-        <strong>With no internet,</strong> finished boards wait on this {device} and go to My stats once it's back
-        online. A partner on the same Wi-Fi can still join: open Menu, then Invite to game, and they tap Join on Wi-Fi.
-        Your phones then scan each other's codes. Their phone needs to have opened the app with internet once.
+        <strong>Slower:</strong> the server does it all while it has room. When it's nearly full, games with bots stay
+        on this {device} so friends' tables still fit. A new {device} starts on the server until its first check.
       </p>
       <p>
-        <strong>Turned off,</strong> the server plays the bots. If the internet drops in the middle of a hand, this{" "}
-        {device} takes over and hands the table back when the internet returns.
+        <strong>With no internet,</strong> this {device} plays the bots itself, and finished boards go to My stats once
+        it's back online. If the internet drops in the middle of a hand on the server, this {device} takes over. A
+        partner on the same Wi-Fi can still join: open Menu, then Invite to game, and they tap Join on Wi-Fi. Your phones
+        then scan each other's codes.
       </p>
-      <p>The first time, the app saves about 12 MB on this {device} so it can play without internet.</p>
-      <p>
-        <strong>Speed:</strong> once a month this {device} and the server time the same bot thinking. 2× means this{" "}
-        {device} thinks twice as fast as the server. If it's much slower, the app suggests letting the server play the bots.
-      </p>
+      <p>The app saves about 12 MB on this {device} so it can play without internet.</p>
     </Info>
   );
 }

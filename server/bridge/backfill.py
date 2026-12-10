@@ -1,4 +1,5 @@
-"""The second table for boards saved before it existed (game/second.py), worked out once in the background.
+"""What the review adds for boards saved before it existed, worked out once in the background: the second table
+(game/second.py), and the Why lines, Needs a guess and rules of thumb on costly cards (`fill_reviews`).
 
 After a start, every saved board without a second table gets one, oldest player first, a board at a time at the
 solver's lowest urgency with a pause between boards, so tables in play aren't held up. A board done is saved with it
@@ -10,18 +11,22 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import random
 
 from .bidding.conventions import make_engine
 from .bidding.partscore import Score
+from .bots.reasons import review_reason
 from .core.auction import Contract
-from .core.cards import SEATS, Hand
+from .core.cards import SEATS, Hand, partner
+from .game.odds import _judge
 from .game.second import fill_split, second_table
 from .load import timings
 from .stats import board_facts, rebuild_part_scores
 
 log = logging.getLogger("bridge.backfill")
 DONE = ("config", "cfg", "second_backfill")
+FILLED = ("config", "cfg", "review_fill")
 PAUSE = 2.0  # seconds between boards
 
 
@@ -77,3 +82,79 @@ async def run(accounts, pause: float = PAUSE) -> int:
         await asyncio.to_thread(store.put, *DONE, {"boards": done})
         log.info("second tables worked out for %d saved boards", done)
         return done
+
+
+def needs_fill(rec: dict) -> bool:
+    review = rec.get("review")
+    cards = ((review or {}).get("play") or {}).get("cards") if isinstance(review, dict) else None
+    return (bool(cards) and "filled" not in review and bool(rec.get("hands")) and bool(rec.get("contract"))
+            and bool(rec.get("play")) and not rec.get("tutorial"))
+
+
+def fill(rec: dict) -> int:
+    """Give a saved board's costly cards what later reviews work out when the board ends: the Why line (a winner an
+    opponent ruffed, bots/reasons.py) and, for a person's Mistake, whether the better card needed a later guess and
+    else the rule of thumb it broke (odds._judge). Cards that already have them are left alone. Returns how many
+    cards gained something."""
+    k = rec["contract"]
+    contract = Contract(k["level"], k["strain"], k["declarer"], int(k.get("doubled") or 0))
+    hands = {s: Hand.from_pbn(h) for s, h in rec["hands"].items()}
+    play = [tuple(x) for x in rec["play"]]
+    people = set(SEATS) - set(rec.get("bots") or [])
+    engine = make_engine(set(rec["conventions"]) if "conventions" in rec else None)
+    rng = random.Random(f"fill-{rec.get('finished_at')}-{rec.get('room')}-{rec.get('board')}")
+    cards = rec["review"]["play"]["cards"]
+    added = 0
+    for i, c in enumerate(cards[:len(play)]):
+        before = ("why" in c, "rule" in c, "guess_pct" in (c.get("odds") or {}))
+        if c.get("lost", 0) > 0 and "why" not in c:
+            try:
+                if why := review_reason(hands, play, i, contract.strain, partner(contract.declarer)):
+                    c["why"] = why
+            except Exception:  # noqa: BLE001  extra: never let it stop the pass
+                pass
+        o = c.get("odds")
+        if o and c.get("by") in people and "guess_pct" not in o and "guess" not in o and "rule" not in c:
+            _judge(c, i, engine, hands, rec.get("dealer") or "N", rec.get("vulnerability") or "None",
+                   list(rec.get("calls") or []), contract, play, rng, lambda fn, *args: fn(*args))
+        if before != ("why" in c, "rule" in c, "guess_pct" in (c.get("odds") or {})):
+            added += 1
+    rec["review"]["filled"] = 1
+    return added
+
+
+async def fill_reviews(accounts, pause: float = PAUSE) -> int:
+    """Fill in Why lines, Needs a guess and rules of thumb on every saved board reviewed before they existed, once,
+    a board at a time at the solver's lowest urgency. A board done is marked (`review.filled`), so a restart carries
+    on, and a config row (`review_fill`) skips the scan once all are done. Returns how many boards it did."""
+    store = accounts.store
+    if await asyncio.to_thread(store.get, *FILLED):
+        return 0
+    with timings.working("Review details for saved boards"):  # for the Admin page's Load tab
+        loop = asyncio.get_running_loop()
+        done = cards = 0
+        for user in await asyncio.to_thread(accounts.all_users):
+            uid = user["id"]
+            for rec in reversed(await asyncio.to_thread(accounts.boards, uid)):
+                if not needs_fill(rec):
+                    continue
+                key = rec.pop("key")
+                try:
+                    cards += await loop.run_in_executor(None, fill, rec)
+                except Exception as exc:  # not again: marked as tried
+                    log.warning("could not fill in the review for %s %s: %s", uid, key, exc)
+                    rec["review"]["filled"] = 1
+                await asyncio.to_thread(accounts.update_board, uid, key, rec)
+                done += 1
+                await asyncio.sleep(pause)
+        await asyncio.to_thread(store.put, *FILLED, {"boards": done, "cards": cards})
+        log.info("review details filled in for %d saved boards (%d cards)", done, cards)
+        return done
+
+
+async def run_all(accounts) -> None:
+    """The second tables first, then the review details: one after the other, so they don't share the solver."""
+    if os.environ.get("BRIDGE_SECOND_BACKFILL", "1") != "0":
+        await run(accounts)
+    if os.environ.get("BRIDGE_REVIEW_FILL", "1") != "0":
+        await fill_reviews(accounts)

@@ -51,7 +51,8 @@ def with_mistake(rec: dict, all_odds: bool = True) -> tuple[dict, int]:
     cards = [dict(c) for c in rec["review"]["play"]["cards"]]
     i = next(i for i, c in enumerate(cards) if c["by"] == "S" and c["trick"] >= 3)
     c = cards[i]
-    odds = {"goal": "make", "samples": 100, "tricks": 9, "played": 20, "best": c["card"], "best_pct": 80,
+    other = "S2" if c["card"] != "S2" else "S3"  # any other card: the review judges by the gap in %
+    odds = {"goal": "make", "samples": 100, "tricks": 9, "played": 20, "best": other, "best_pct": 80,
             "better": True, "hindsight": None, "hindsight_pct": None}
     if all_odds:  # every legal card's %, as boards keep from now on: the played card worst, every other one best
         odds["all"] = {}
@@ -112,7 +113,7 @@ def test_a_wrong_answer_comes_back_in_three_days_and_two_right_answers_retire_it
     for n in range(RETIRE):
         p.mark("u1", pid, True, now=2000 + n)
     assert p.queue("u1", now=10 ** 12) == []
-    assert p.summary("u1") == {"waiting": 0, "kinds": dict.fromkeys(KINDS, 0), "tried": 1, "right": 2, "wrong": 1, "done": 1, "removed": 0}
+    assert p.summary("u1") == {"waiting": 0, "kinds": dict.fromkeys(KINDS, 0), "rules": {}, "tried": 1, "right": 2, "wrong": 1, "done": 1, "removed": 0}
 
 
 def test_new_puzzles_come_before_ones_coming_back(board, tmp_path):
@@ -157,7 +158,7 @@ def test_a_removed_puzzle_never_comes_back(board, tmp_path):
     p.mark("u1", pid, False, now=1000)
     p.mark("u1", pid, None, now=1001)
     assert p.queue("u1", now=10 ** 12) == []
-    assert p.summary("u1") == {"waiting": 0, "kinds": dict.fromkeys(KINDS, 0), "tried": 1, "right": 0, "wrong": 1, "done": 0, "removed": 1}
+    assert p.summary("u1") == {"waiting": 0, "kinds": dict.fromkeys(KINDS, 0), "rules": {}, "tried": 1, "right": 0, "wrong": 1, "done": 0, "removed": 1}
 
 
 def test_a_card_puzzle_is_set_up_at_the_spot_and_judged_without_playing_the_card(board, tmp_path, monkeypatch):

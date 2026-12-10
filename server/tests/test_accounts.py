@@ -245,7 +245,7 @@ def test_invite_to_a_friend_who_is_away_sends_a_notification(client, monkeypatch
     monkeypatch.setattr(app_module.push, "send", lambda user, title, body, url: sent.append((title, url)) or 1)
     r = client.post("/api/play/invite", headers=auth(avery["token"]), json={"friend": pat["user"]["id"], "room": code})
     assert r.json() == {"shown": False, "notified": True}
-    assert sent[0][0] == "Avery wants to play" and sent[0][1].endswith(f"/?room={code}")
+    assert sent[0][0] == "Avery wants to play a game now" and sent[0][1].endswith(f"/?room={code}")
     # no notifications turned on: nothing reaches them, so the app offers a link instead
     monkeypatch.setattr(app_module.push, "send", lambda *a: 0)
     r = client.post("/api/play/invite", headers=auth(avery["token"]), json={"friend": pat["user"]["id"], "room": code})

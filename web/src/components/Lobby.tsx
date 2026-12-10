@@ -4,7 +4,7 @@ import { REMEMBERED, usePrefs } from "../prefs";
 import type { Settings, TableBrief } from "../types";
 import { cancelled, passkeyName, type Account, type Friend, type FriendsView } from "../account";
 import type { Session } from "../connection";
-import { botsHere, forgetTable, keptBrief, keptTableClosed, offlineReady, serverAnswers, warmEngine } from "../offline";
+import { afterQuit, botsHere, forgetTable, keptBrief, keptTableClosed, offlineReady, serverAnswers, warmEngine } from "../offline";
 import Friends from "./Friends";
 import LearnHub from "./LearnHub";
 import YourTables from "./YourTables";
@@ -28,7 +28,7 @@ export default function Lobby({ onJoin, notice, account, friends, onAccount, onL
   friends: FriendsView | null;
   onAccount: () => void;
   onLearn: () => void; // Learn to play
-  onPuzzles?: (kind?: string) => void; // Your mistakes, every kind or only one (PuzzleIntro's KINDS)
+  onPuzzles?: (kind?: string) => void; // Your mistakes, every kind or only one (PuzzleIntro's KINDS), or "rule:<id>"
   hub: boolean; // Learn & practice is open
   onHub: (open: boolean) => void;
   onStats?: () => void; // My stats (signed in only)
@@ -45,20 +45,30 @@ export default function Lobby({ onJoin, notice, account, friends, onAccount, onL
   // account with it, which uses it up and makes the friends already)
   const [pendingInvite, setPendingInvite] = useState(urlInvite);
   const [friendNote, setFriendNote] = useState<string | null>(null);
+  // who sent the friend link, so its sign-up screen reads as an invitation to be friends rather than to a game
+  const [invitedBy, setInvitedBy] = useState<string | null>(null);
+  useEffect(() => {
+    if (!urlInvite) return;
+    fetch(`/api/auth/signup?invite=${encodeURIComponent(urlInvite)}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((s) => setInvitedBy(s?.invite_ok ? s.invited_by ?? null : null), () => {});
+  }, [urlInvite]);
   const [deviceCode, setDeviceCode] = useState("");
   const [guest, setGuest] = useState(false);
   const user = account.user;
   // Your mistakes: how many of your past mistakes are waiting as puzzles (signed in only)
   const [puzzles, setPuzzles] = useState(0);
   const [puzzleKinds, setPuzzleKinds] = useState<Record<string, number>>({}); // the same by kind of mistake
+  const [puzzleRules, setPuzzleRules] = useState<Record<string, number>>({}); // card puzzles by the rule they broke
   const call = account.call;
   useEffect(() => {
     if (!user) return setPuzzles(0);
     let off = false;
-    call<{ waiting: number; kinds?: Record<string, number> }>("/api/me/puzzles").then((p) => {
+    call<{ waiting: number; kinds?: Record<string, number>; rules?: Record<string, number> }>("/api/me/puzzles").then((p) => {
       if (off) return;
       setPuzzles(p.waiting);
       setPuzzleKinds(p.kinds ?? {});
+      setPuzzleRules(p.rules ?? {});
     }, () => {});
     return () => {
       off = true;
@@ -103,9 +113,11 @@ export default function Lobby({ onJoin, notice, account, friends, onAccount, onL
   const who = () => (user ? user.name : name.trim() || (hub ? "You" : ""));
 
   const headers = { "Content-Type": "application/json", ...(account.token ? { Authorization: `Bearer ${account.token}` } : {}) };
-  const newRoom = async (practice?: string): Promise<string> => {
-    // starts with the table settings last chosen: the account's when signed in, otherwise this phone's
-    const res = await fetch("/api/rooms", { method: "POST", headers, body: JSON.stringify({ settings: prefs.table, practice }) });
+  const newRoom = async (practice?: string, solo = false): Promise<string> => {
+    // starts with the table settings last chosen: the account's when signed in, otherwise this phone's. `here`: a bot
+    // table this device could play itself, which it does when the server is nearly full (the error below, then here())
+    const canHere = solo && offlineReady();
+    const res = await fetch("/api/rooms", { method: "POST", headers, body: JSON.stringify({ settings: prefs.table, practice, here: canHere }) });
     const body = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(body.detail || "Can't reach the server"); // e.g. every table is in use
     return body.code;
@@ -117,8 +129,8 @@ export default function Lobby({ onJoin, notice, account, friends, onAccount, onL
     onJoin({ room, name: who(), solo, auth: account.token ?? undefined }, invite);
   };
 
-  // a table with the bots on this phone (offline.ts): with no internet, when the server is full, or when this device
-  // is set to play the bots here
+  // a table with the bots on this phone (offline.ts): with no internet, when the server is full or nearly so, or when
+  // this device is as fast as the server or faster
   const here = (practice?: string) => {
     if (!user) remember();
     history.replaceState(null, "", "/");
@@ -141,8 +153,8 @@ export default function Lobby({ onJoin, notice, account, friends, onAccount, onL
   const [onServer, setOnServer] = useState<TableBrief[]>([]);
   const lookUp = () => {
     if (!account.token) return setOnServer([]);
-    account
-      .call<{ tables: TableBrief[] }>("/api/me/tables")
+    afterQuit() // a table just quit at the table is off the list only once the server has it
+      .then(() => account.call<{ tables: TableBrief[] }>("/api/me/tables"))
       .then((r) => setOnServer(r.tables))
       .catch(() => {}); // no internet: the table on this phone is still listed
   };
@@ -188,7 +200,7 @@ export default function Lobby({ onJoin, notice, account, friends, onAccount, onL
     }
     if (!quiet) lookUp();
   };
-  // bot tables play on this phone, unless the menu's switch says otherwise
+  // bot tables play on this device when it's as fast as the server or faster (offline.ts botsHere)
   const atHome = () => botsHere() && offlineReady();
 
   // partners on a Wi-Fi with no internet (wifi.ts): offered when the server doesn't answer
@@ -231,7 +243,7 @@ export default function Lobby({ onJoin, notice, account, friends, onAccount, onL
     if (solo && atHome()) return here();
     setBusy(true);
     try {
-      sit(await newRoom(), solo);
+      sit(await newRoom(undefined, solo), solo);
     } catch (e) {
       if (solo && offlineReady()) here();
       else setErr((e as Error).message || "Can't reach the server");
@@ -268,7 +280,7 @@ export default function Lobby({ onJoin, notice, account, friends, onAccount, onL
     if (atHome()) return here(id);
     setBusy(true);
     try {
-      sit(await newRoom(id), true);
+      sit(await newRoom(id, true), true);
     } catch (e) {
       if (offlineReady()) here(id);
       else setErr((e as Error).message || "Can't reach the server");
@@ -408,6 +420,7 @@ export default function Lobby({ onJoin, notice, account, friends, onAccount, onL
         account={account}
         mistakes={puzzles}
         mistakeKinds={puzzleKinds}
+        mistakeRules={puzzleRules}
         error={err}
         onClose={() => {
           setErr(null);
@@ -453,7 +466,9 @@ export default function Lobby({ onJoin, notice, account, friends, onAccount, onL
         {crest}
         {mode === "signup" ? (
           <>
-            <p className="tag">Save your hands and see when friends are ready.</p>
+            <p className="tag">
+              {invitedBy ? `${invitedBy} wants to be friends. Make an account to say yes.` : "Save your hands and see when friends are ready."}
+            </p>
             <label>
               Your name
               <input value={name} onChange={(e) => setName(e.target.value)} maxLength={24} autoComplete="given-name" />

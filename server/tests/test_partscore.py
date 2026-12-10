@@ -89,3 +89,9 @@ def test_part_score_hint_says_it_once():
     assert d.call == "P" and d.text == "1♠ is game with the 90 part score."
     d = choose("K32.Q54.KJ32.Q42", ["1N", "P"], Score(40, 0))
     assert d.text.count(".") == 2 and d.text.endswith("is game with the 40 part score, so no need for 3NT.")
+
+
+def test_a_jump_kept_for_slam_says_why():
+    # 2♥ would finish the game, but with slam chances opener still jumps, and the Why pop-up says so
+    d = choose("A.AQT4.K753.AJ42", ["P", "P", "1D", "P", "1H", "P"], Score(60, 90, "NS"), dealer="E")
+    assert d.call == "4H" and "2♥ would be game with the 90 part score" in d.note and "slam" in d.note

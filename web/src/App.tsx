@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useAccount, usePresence, type Invite } from "./account";
 import { atTableBefore, deviceName, loadSession, markAtTable, saveSession, useRoom, type Session } from "./connection";
-import { botsHere, canCarryOn, onSpeedChecked, setBotsHere, slowAsked, slowerHere, carryBack, carryOn, tableClosed, forgetTable, offlineReady, onBoardsKept, parkTable, parkWith, prepareOffline, retireEngine, sendBoards, serverAnswers, TableClosed } from "./offline";
+import { botsHere, canCarryOn, checkSpeedSoon, onChargerChange, onSpeedChecked, carryBack, carryOn, tableClosed, forgetTable, offlineReady, onBoardsKept, parkTable, parkWith, prepareOffline, quitting, retireEngine, sendBoards, serverAnswers, TableClosed } from "./offline";
 import { usePrefs } from "./prefs";
 import { leaveWifi } from "./wifi";
 import AccountSheet from "./components/AccountSheet";
@@ -37,8 +37,8 @@ export default function App() {
   const [notice, setNotice] = useState<string | null>(null);
   const [invite, setInvite] = useState<Invite | null>(null);
   const [toast, setToast] = useState<string | null>(null);
-  const [slower, setSlower] = useState(slowerHere); // this device is slower than the server (offline.ts)
-  useEffect(() => onSpeedChecked(() => setSlower(slowerHere())), []);
+  const [here, setHere] = useState(botsHere); // bot tables play on this device (offline.ts), from its speed check
+  useEffect(() => onSpeedChecked(() => setHere(botsHere())), []);
   const [accountOpen, setAccountOpen] = useState<boolean | "ai">(false); // "ai": open at the AI coach section
   const [prefs, setPrefs] = usePrefs(); // for the avatar sheet; the table keeps its own copy in step
   // four-color suits apply on every screen, not just at the table
@@ -57,7 +57,7 @@ export default function App() {
   const endReplay = () => {
     const s = session;
     if (s?.token)
-      void fetch("/api/rooms/quit", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code: s.room, token: s.token }) }).catch(() => {});
+      quitting(fetch("/api/rooms/quit", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code: s.room, token: s.token }) }));
     setSavedBoard(null);
     const back = s?.back;
     history.replaceState(null, "", back && !back.local && !back.wifi ? `/?room=${back.room}` : "/");
@@ -70,7 +70,7 @@ export default function App() {
       const res = await fetch(spec ? "/api/rooms" : "/api/puzzles/start", {
         method: "POST",
         headers: { "Content-Type": "application/json", ...(account.token ? { Authorization: `Bearer ${account.token}` } : {}) },
-        body: JSON.stringify(spec ? { replay: spec } : kind ? { kind } : {}),
+        body: JSON.stringify(spec ? { replay: spec } : kind?.startsWith("rule:") ? { rule: kind.slice(5) } : kind ? { kind } : {}),
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(body.detail || "Can't reach the server");
@@ -132,7 +132,7 @@ export default function App() {
     }
     if (s.wifi) leaveWifi();
     else if (s.token && !s.watch)
-      void fetch("/api/rooms/quit", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code: s.room, token: s.token }) }).catch(() => {});
+      quitting(fetch("/api/rooms/quit", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code: s.room, token: s.token }) }));
     update(null);
     history.replaceState(null, "", "/");
   };
@@ -151,10 +151,16 @@ export default function App() {
 
   // offline play: get the engine's files onto this phone while there's internet, and send boards played offline to
   // your account once there is
+  // and the speed check (offline.ts): as the app opens, so the first board already starts in the right place (on the
+  // server or here), and again whenever the charger goes in or out, where the browser says
   useEffect(() => {
-    if (!navigator.onLine) return;
-    const idle = window.setTimeout(() => void prepareOffline(), 8000); // after the app has settled
-    return () => clearTimeout(idle);
+    const off = onChargerChange(() => checkSpeedSoon(true));
+    if (!navigator.onLine) return off;
+    const idle = window.setTimeout(() => void prepareOffline().then((ok) => ok && checkSpeedSoon(true)), offlineReady() ? 2000 : 8000); // after the app has settled
+    return () => {
+      clearTimeout(idle);
+      off();
+    };
   }, []);
   useEffect(() => {
     if (!account.token || !account.user) return;
@@ -175,10 +181,10 @@ export default function App() {
     };
   }, [account.token, account.user?.id, state?.table?.board]);
   // a table played on this phone goes back to the server once it answers again, between boards, so a board isn't
-  // split between the two (unless this device is set to play the bots here)
+  // split between the two (unless this device plays the bots itself: it's as fast as the server, or faster)
   const phase = state?.table?.phase;
   useEffect(() => {
-    if (!session?.local || botsHere() || phase !== "done" || !session.token) return;
+    if (!session?.local || here || phase !== "done" || !session.token) return;
     let stop = false;
     const tryBack = async () => {
       if (stop || !(await serverAnswers()) || stop) return;
@@ -200,7 +206,7 @@ export default function App() {
       clearInterval(again);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session?.local, session?.token, phase, slower]);
+  }, [session?.local, session?.token, phase, here]);
 
   // a table that went to the server for an invite stays there until someone joins it. Once they have, it's an
   // ordinary table with people: when it's down to you and the bots again, it comes back to this phone (below).
@@ -215,7 +221,7 @@ export default function App() {
   // person at it (connection.ts), so a table a partner just left comes too, rubber score and all.
   useEffect(() => {
     if (!session || session.local || session.wifi || session.stay || session.watch || phase !== "done") return;
-    if (!botsHere() || !offlineReady()) return;
+    if (!here || !offlineReady()) return;
     const s = session;
     const come = () => {
       if (!canCarryOn(s.room)) return false;
@@ -229,7 +235,16 @@ export default function App() {
     const soon = window.setTimeout(come, 1500);
     return () => clearTimeout(soon);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session?.room, session?.local, session?.stay, phase, people]);
+  }, [session?.room, session?.local, session?.stay, phase, people, here]);
+
+  // at a table on the server, the speed check runs in the background when the last one is over an hour old (a table on
+  // this device runs its own: offline.ts Engine.table): a device that sped up plays its bots itself from the next board
+  // on, and one that slowed down (Low Power Mode, say) hands them back
+  useEffect(() => {
+    if (!session || session.local || session.wifi || session.watch) return;
+    const soon = window.setTimeout(() => checkSpeedSoon(), 5000);
+    return () => clearTimeout(soon);
+  }, [session?.room, session?.local]);
 
   // a bot table on this phone, signed in: a copy goes to your account after each change, so your iPad (say) can carry
   // on with it, and your AI coach can see it. If another device has carried on with it, this phone follows.
@@ -346,7 +361,7 @@ export default function App() {
           <div className="toast-card">
             <span className="avatar">{invite.from.slice(0, 1).toUpperCase()}</span>
             <span>
-              <b>{invite.from} wants to play</b>
+              <b>{invite.from} wants to play a game now</b>
             </span>
           </div>
           <div className="row">
@@ -506,30 +521,6 @@ export default function App() {
               <button onClick={leave}>Lobby</button>
               <button className="primary" onClick={takeBack}>
                 Continue here
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-      {slower && session.local && !session.wifi && phase === "done" && !moved && (
-        <div className="sheet-backdrop moved-backdrop">
-          <div className="sheet moved slower" role="dialog">
-            <h2>The server is faster</h2>
-            <p>
-              Bots think {slower < 2 ? `${Math.round((slower - 1) * 100)}% slower` : `${slower.toFixed(1)} times slower`} on
-              this {deviceName() || "device"} than on the server. Let the server play them? This{" "}
-              {deviceName() || "device"} still takes over if the internet drops.
-            </p>
-            <div className="result-actions">
-              <button onClick={slowAsked}>Keep local</button>
-              <button
-                className="primary"
-                onClick={() => {
-                  setBotsHere(false); // the table goes to the server now, between boards (above)
-                  slowAsked();
-                }}
-              >
-                Use the server
               </button>
             </div>
           </div>

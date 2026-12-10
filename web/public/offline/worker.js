@@ -27,8 +27,9 @@ import bridge.local
 async function startGame(m) {
   py.globals.set("js_post", (conn, text) => post({ op: "post", conn, text }));
   py.globals.set("js_helper", helperPort ? (n, call) => {
-    const bytes = call.toJs();
-    call.destroy();
+    // the game's Python hands over a Uint8Array already (to_js in startGame); a copy of its own, to hand on
+    const bytes = call instanceof Uint8Array ? call.slice() : call.toJs();
+    if (typeof call.destroy === "function") call.destroy();
     helperPort.postMessage({ n, call: bytes }, [bytes.buffer]);
   } : null);
   py.globals.set("start_args", py.toPy({ snapshot: m.snapshot || null, settings: m.settings || {}, code: m.code || "HOME", practice: m.practice || null }));
@@ -43,8 +44,14 @@ host = LocalHost(js_post, snapshot=json.loads(_a["snapshot"]) if _a["snapshot"] 
   host = py.globals.get("host");
   if (helperPort) {
     helperPort.onmessage = (ev) => {
-      const { n, answer } = ev.data;
-      queue = queue.then(() => host.helper_done(n, answer)).catch(report);
+      const { n, answer, failed } = ev.data;
+      // straight away, not behind the game's queue: a message there may be waiting for this very answer
+      try {
+        if (failed !== undefined) host.helper_failed(n, failed);
+        else host.helper_done(n, answer);
+      } catch (e) {
+        report(e);
+      }
     };
   }
 }
@@ -55,6 +62,7 @@ function report(e) {
 
 // the helper: runs one job at a time, handed over by the game
 function startHelper() {
+  py.runPython("import bridge.local\nbridge.local.ROLE = 'helper'"); // for the self-check (LocalHost.self_check)
   const run = py.globals.get("bridge").local.helper_run;
   helperPort.onmessage = (ev) => {
     const { n, call } = ev.data;
@@ -64,7 +72,10 @@ function startHelper() {
       answer = out.toJs();
       out.destroy();
     } catch (e) {
+      // the engine itself failed (say DDS ran out of memory), not just the job: Python can't be trusted after that,
+      // so the game is told at once and does this work itself from now on (bridge/local.py HelperExecutor.failed)
       report(e);
+      helperPort.postMessage({ n, failed: String((e && e.message) || e).slice(-300) });
       return;
     }
     helperPort.postMessage({ n, answer }, [answer.buffer]);
@@ -74,7 +85,10 @@ function startHelper() {
 self.onmessage = async (ev) => {
   const m = ev.data;
   try {
-    if (m.op === "boot") {
+    if (m.op === "ping") {
+      // for a feedback report (src/diag.ts): answered at once, unless Python is busy with something right now
+      post({ op: "pong", id: m.id });
+    } else if (m.op === "boot") {
       if (m.port) helperPort = m.port;
       const t0 = performance.now();
       await boot(m.version, m.pyodide);
@@ -91,6 +105,20 @@ self.onmessage = async (ev) => {
       // the speed check (bridge/game/speed.py), in turn with the game's work
       queue = queue.then(() => post({ op: "bench", seconds: py.runPython("from bridge.game.speed import bench\nbench()") }))
         .catch((e) => post({ op: "error", message: String((e && e.message) || e).slice(-800) }));
+    } else if (m.op === "work") {
+      // a job from the server at a table there: this player's own hint, odds or second table (bridge/game/offload.py)
+      queue = queue.then(() => {
+        py.globals.set("work_job", m.job);
+        post({ op: "work", id: m.id, text: py.runPython("from bridge.game.offload import run as _run\n_run(work_job)") });
+      }).catch((e) => post({ op: "work", id: m.id, text: JSON.stringify({ error: String((e && e.message) || e) }) }));
+    } else if (m.op === "report") {
+      // feedback sent from this table: what the server would add to the note (bridge/local.py LocalHost.report)
+      queue = queue.then(() => post({ op: "report", id: m.id, text: host.report(m.text) }))
+        .catch((e) => post({ op: "report", id: m.id, text: JSON.stringify({ error: String((e && e.message) || e) }) }));
+    } else if (m.op === "check") {
+      // once per version on each device: does the helper really do the helper's work? (bridge/local.py self_check)
+      queue = queue.then(async () => post({ op: "check", id: m.id, text: await host.self_check() }))
+        .catch((e) => post({ op: "check", id: m.id, text: JSON.stringify({ ok: false, why: String((e && e.message) || e).slice(-160) }) }));
     } else if (m.op === "snapshot") {
       queue = queue.then(() => post({ op: "snapshot", text: host.snapshot() })).catch(report);
     }

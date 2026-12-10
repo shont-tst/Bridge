@@ -223,3 +223,77 @@ def test_issues_go_to_the_repository_the_site_sets(tmp_path, monkeypatch):
     monkeypatch.setenv("BRIDGE_FEEDBACK_REPO", "owner/new")
     f.mark(rec["key"], "done")
     assert calls[-1] == ("PATCH", "https://api.github.com/repos/owner/old/issues/7")
+
+
+def _local_report(**more):
+    """A board report as a phone playing the table itself sends it (bridge/local.py LocalHost.report)."""
+    from bridge.game.room import Room
+
+    room = Room("HOME", seed=4)
+    room.new_board()
+    t = room.table
+    while t.phase == "bidding":
+        t.bot_step()
+    return {**room.bid_report(t.board, 0), **more}
+
+
+def test_feedback_from_a_table_on_the_phone_brings_its_board(client):
+    from bridge.feedback import about_details
+
+    me, _ = sign_up(client, "Ann")
+    rep = _local_report()
+    r = client.post("/api/feedback", headers=auth(me["token"]), json={"text": "", "report": rep})
+    assert r.json() == {"ok": True}
+    a = app_module.feedback.all()[-1]["about"]
+    assert a["local"] and a["call"] == rep["call"] and a["hands"] == rep["hands"] and a["calls"] == rep["calls"]
+    assert "played on the player's device" in about_details(a) and "**Rule:**" in about_details(a)
+
+
+def test_a_report_from_the_phone_is_checked():
+    import pytest
+
+    from bridge.feedback import clean_report
+
+    good = _local_report(meaning="<!-- hidden --> `code` [link](x) @someone")
+    clean = clean_report(good)
+    assert not any(ch in clean["meaning"] for ch in "<>`[]@")  # can't reformat or hide anything in the issue
+    hands = dict(good["hands"])
+    hands["N"], hands["E"] = hands["E"], hands["E"]  # the same cards twice
+    for bad in ({**good, "hands": hands}, {**good, "calls": ["1S", "1H"]}, {**good, "difficulty": "x"},
+                {**good, "play": [["N", "Z9"]]}, {**good, "index": 99}, "text", {}):
+        with pytest.raises(ValueError):
+            clean_report(bad)
+
+
+def test_device_details_are_checked_and_shown_in_the_issue(tmp_path, monkeypatch):
+    import io
+    import json as _json
+
+    from bridge import feedback as fb
+
+    sent = []
+    monkeypatch.setattr(fb.urllib.request, "urlopen", lambda req, timeout=0: sent.append(_json.loads(req.data)) or io.BytesIO(b"{}"))
+    d = fb.clean_device({"device": "iPad", "speed": "1.70× the server (2026-12)", "background": "no answer (busy or stopped)",
+                         "errors": "22:10:01 background engine: RuntimeError <!-- x --> @someone", "secret": "dropped"})
+    assert set(d) == {"device", "speed", "background", "errors"} and "<" not in d["errors"]
+    assert fb.clean_device("nonsense") is None and fb.clean_device({"device": None}) is None
+    f = Feedback(SqliteStore(tmp_path / "f.db"))
+    f.add("Hint stuck", "u1", name="Ann", user_id="u1", device=d)
+    rec = f.all()[-1]
+    f._file_issue("token", "owner/feedback", rec.pop("key"), rec)
+    body = sent[0]["body"]
+    assert "**Device:**\n- device: iPad\n- speed: 1.70× the server" in body and "@someone" not in body
+
+
+def test_feedback_api_keeps_the_device_details(client):
+    me, _ = sign_up(client, "Ann")
+    r = client.post("/api/feedback", json={"text": "Hi", "device": {"device": "iPhone", "where": "on this device"}},
+                    headers=auth(me["token"]))
+    assert r.status_code == 200
+    assert app_module.feedback.all()[-1]["device"] == {"device": "iPhone", "where": "on this device"}
+
+
+def test_device_details_keep_todays_problem_counts():
+    from bridge import feedback as fb
+    d = fb.clean_device({"device": "iPad", "problems_today": "a hint didn't come back in 45 seconds ×3 | the game engine on this device failed (helper: boom) ×1"})
+    assert d["problems_today"].endswith("×1") and "×3 |" in d["problems_today"]

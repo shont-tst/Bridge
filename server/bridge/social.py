@@ -121,7 +121,7 @@ class Social:
             friend = await asyncio.to_thread(self.accounts.user, friend_id)
             if friend:
                 pushed = await asyncio.to_thread(
-                    self.push.send, friend, f"{user['name']} wants to play",
+                    self.push.send, friend, f"{user['name']} wants to play a game now",
                     "Tap to join the table.", f"{origin}/?room={room}")
         return {"shown": bool(shown), "notified": bool(pushed)}
 

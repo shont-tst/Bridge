@@ -3,7 +3,6 @@ import type { ConventionInfo, Settings } from "../types";
 import CheatSheetLink from "./CheatSheet";
 import ConventionPage from "./ConventionPage";
 import { BotStrengthInfo, HintsInfo } from "./Explain";
-import { BotsHere } from "./DeviceSettings";
 import SuitText from "./SuitText";
 import { APP_NAME } from "../site";
 
@@ -45,7 +44,7 @@ export default function SettingsPanel({ settings, onChange, onClose, onLeave, on
   const invite = () => {
     if (onInvite) return onInvite();
     if (navigator.share) {
-      navigator.share({ title: APP_NAME, text: `Join my bridge game, room ${room}`, url: share }).catch(() => {});
+      navigator.share({ title: APP_NAME, text: `Join my bridge table now (table ${room})`, url: share }).catch(() => {});
       return;
     }
     navigator.clipboard?.writeText(share).then(() => {
@@ -121,11 +120,7 @@ export default function SettingsPanel({ settings, onChange, onClose, onLeave, on
             </div>
           </div>
         )}
-        {where !== "wifi" && (
-          <BotsHere
-            server={home || where === "local" ? undefined : others ? "On the server while a partner is here." : where === "invite" ? "On the server so a friend can join." : undefined}
-          />
-        )}
+
         <h3>{home ? "New tables" : "This table"}</h3>
         <p className="muted">{home ? "Your new tables start with these." : "These apply to everyone at the table."}</p>
         <label>

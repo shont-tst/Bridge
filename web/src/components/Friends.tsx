@@ -38,7 +38,7 @@ export default function Friends({ account, view, onPlay, onJoin }: {
     if (code) account.call("/api/me/invite/sent", { code }).catch(() => {});
   };
   const share = (url: string) =>
-    navigator.share?.({ title: APP_NAME, text: `${account.user?.name} invites you to play bridge`, url }).then(() => sent(url), () => {});
+    navigator.share?.({ title: APP_NAME, text: `${account.user?.name} wants to be friends on ${APP_NAME}`, url }).then(() => sent(url), () => {});
   const copy = (url: string) =>
     navigator.clipboard?.writeText(url).then(() => {
       setMsg("Link copied");

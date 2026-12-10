@@ -449,6 +449,8 @@ a { color: var(--gold); text-underline-offset: 3px; }
   padding: 0 6px; border-radius: 4px; line-height: 1.5; vertical-align: 1px; }
 .review .tag.mistake { background: #f7dcd9; color: #9b2a1e; }
 .review .tag.unlucky { background: #e6ebe8; color: #44524a; }
+.review .tag.close { background: #efe9da; color: #6b5a2e; } /* Close call, Needs a guess: not counted as mistakes */
+.review .rule-link { color: #8a6512; font-weight: 600; text-decoration-color: var(--gold); }
 .review .tag.helped { background: #d9eedb; color: #1f6a2a; }
 /* tap "Trick 5" in the review to see that trick */
 .trick-link { background: none; border: 0; padding: 0; font: inherit; color: inherit; text-decoration: underline; text-underline-offset: 3px; text-decoration-color: #9aa59f; cursor: pointer; }
@@ -806,12 +808,10 @@ button.danger { background: var(--red); border-color: var(--red); color: #fff; f
 .load-chart rect.over, .load-chart rect.away { fill: #ff8a80; }
 .load-chart .limit { stroke: rgba(255, 255, 255, .55); stroke-dasharray: 4 4; vector-effect: non-scaling-stroke; }
 .load-chart.load-jobs { height: 14px; }
-.load-chart.load-jobs rect { fill: rgba(255, 255, 255, .55); }
 .load-span { display: flex; justify-content: space-between; margin-top: -4px; }
 .moved-backdrop { align-items: center; justify-content: center; z-index: 90; }
 .moved { max-width: 420px; width: calc(100% - 32px); margin: 16px; border-radius: 18px; text-align: center; }
 .moved .result-actions { justify-content: center; }
-.slower p { margin: 0 0 16px; line-height: 1.4; }
 
 /* top right of the table: the score just left of your avatar, on the top line, so it never covers the felt or a bar under it */
 .topbar .corner { position: relative; z-index: 6; display: flex; align-items: center; gap: 8px; }
@@ -865,6 +865,7 @@ button.danger { background: var(--red); border-color: var(--red); color: #fff; f
   padding: 0 6px; border-radius: 4px; line-height: 1.5; vertical-align: 1px; margin-right: 4px; }
 .info-sheet .tag.mistake { background: #f7dcd9; color: #9b2a1e; }
 .info-sheet .tag.unlucky { background: #e6ebe8; color: #44524a; }
+.info-sheet .tag.close { background: #efe9da; color: #6b5a2e; }
 .info-sheet .tag.helped { background: #d9eedb; color: #1f6a2a; }
 .bidnote .info-button, .stats-page .info-button { color: rgba(255, 255, 255, .75); }
 button.text-link { background: none; border: 0; padding: 0; font: inherit; color: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
@@ -884,6 +885,14 @@ button.text-link { background: none; border: 0; padding: 0; font: inherit; color
 .board-score .big .score { font-size: inherit; }
 .board-score .result-actions button { padding-left: 12px; padding-right: 12px; }
 .board-score .result-actions button:not(.primary) { white-space: nowrap; }
+.trophy { width: 1em; height: 1em; fill: currentColor; flex: none; }
+/* a rubber won: a gold banner on top; won or lost, the winning side's total is shaded gold */
+.win-banner { text-align: center; border-radius: 10px; padding: 14px 12px 12px; background: var(--gold); color: var(--felt-dark); }
+.win-banner .trophy { display: block; font-size: 2rem; margin: 0 auto 4px; }
+.win-banner h2 { font-size: 1.6rem; }
+.win-banner p { margin: 4px 0 0; }
+.board-score.won .pad-row.total b:first-child, .board-score.lost .pad-row.total b:last-child { background: #f6e3b4; color: #5a3f06; }
+@media (max-height: 700px) { .win-banner { padding: 8px 10px; } .win-banner .trophy { font-size: 1.4rem; margin-bottom: 2px; } .win-banner h2 { font-size: 1.35rem; } }
 .sheet .copied { color: var(--muted); font-weight: 600; margin-left: 4px; }
 
 /* ---------- Learn to play ---------- */
@@ -1037,3 +1046,5 @@ button.text-link { background: none; border: 0; padding: 0; font: inherit; color
 .hub-h { font-size: .75rem; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); margin: 20px 0 0; }
 .tut-page .error { margin: 8px 0; }
 .pz-list { margin: 6px 0; }
+.sheet .where-runs { margin-top: 14px; padding-left: 28px; }
+.sheet .where-runs button.link { font: inherit; font-weight: 600; padding: 0; white-space: nowrap; color: #8a6514; }

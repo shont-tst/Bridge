@@ -208,6 +208,13 @@ def test_table_limit(client, monkeypatch):
     assert client.post("/api/rooms", headers=h, json={}).status_code == 200  # the owner can always start one
     client.post("/api/admin/tables/limit", headers=h, json={"tables": 3})
     assert client.post("/api/rooms", json={}).status_code == 200
+    # one table short of the limit: a bot table from a device that can play it itself stays on that device
+    r = client.post("/api/rooms", json={"here": True})
+    assert r.status_code == 503 and r.json()["detail"] == "play_here"
+    r = client.post("/api/rooms/carry", json={"snap": {}, "token": "t", "here": True})
+    assert r.status_code == 503 and r.json()["detail"] == "play_here"
+    client.post("/api/admin/tables/limit", headers=h, json={"tables": 4})
+    assert client.post("/api/rooms", json={"here": True}).status_code == 200
 
 
 def test_block_an_address(client):

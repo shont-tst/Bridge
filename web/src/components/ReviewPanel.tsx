@@ -1,12 +1,36 @@
-import { useRef, useState } from "react";
-import { RANKS, SEAT_NAME, callLabel, cardLabel, compass, contractLabel, partnerOf, sameSide, signed } from "../cards";
+import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { RANKS, SEAT_NAME, callLabel, cardLabel, compass, contractLabel, partnerOf, sameSide, signed, whyText } from "../cards";
 import type { BidReview, BoardResult, CardReview, SecondTable as Second, Seat } from "../types";
 import AuctionView from "./AuctionView";
+import ConventionPage from "./ConventionPage";
 import { ReviewInfo, SecondTableInfo } from "./Explain";
 import Hand from "./Hand";
 import PlayView from "./PlayView";
 import SuitText from "./SuitText";
 import TrickArea from "./TrickArea";
+
+// the rules of thumb's titles by id (server game/rules.py), fetched once when a review first needs them
+let titles: Promise<Record<string, string>> | null = null;
+function useRuleTitles(needed: boolean): Record<string, string> {
+  const [t, setT] = useState<Record<string, string>>({});
+  useEffect(() => {
+    if (!needed) return;
+    titles ??= fetch("/api/rules")
+      .then((r) => r.json())
+      .then((l: { id: string; title: string }[]) => Object.fromEntries(l.map((x) => [x.id, x.title])))
+      .catch(() => {
+        titles = null;
+        return {};
+      });
+    let off = false;
+    void titles.then((x) => !off && setT(x));
+    return () => {
+      off = true;
+    };
+  }, [needed]);
+  return t;
+}
 
 function Card({ card }: { card: string }) {
   return <SuitText text={cardLabel(card)} />;
@@ -18,12 +42,43 @@ const listed = (parts: string[]) => {
   return p.length > 1 ? `${p.slice(0, -1).join(", ")} and ${p[p.length - 1]}` : p[0] ?? "";
 };
 
-const isMistake = (c: CardReview) =>
-  !!c.odds && (c.odds.better ?? (c.odds.best !== c.card && c.odds.best_pct > c.odds.played));
+// points better on the odds for a Mistake, and for a Close call (as the server's game/verdict.py)
+const CLEAR = 25;
+const MARGIN = 10;
+type Kind = "mistake" | "close" | "guess" | "unlucky";
+
+/** What the review calls a costly card with odds: a Mistake when another card was at least 25 points the better bet
+ * (unless that card only works with a right guess later), a Close call at 10 to 24 points, else Unlucky. */
+export const verdictOf = (c: CardReview): Kind | null => {
+  const o = c.odds;
+  if (!o) return null;
+  const gap = o.best !== c.card ? Math.max(0, o.best_pct - o.played) : 0;
+  return gap >= CLEAR ? (o.guess ? "guess" : "mistake") : gap >= MARGIN ? "close" : "unlucky";
+};
+// a card where another one was the better bet, as the trick pop-up rings it
+const betterBet = (c: CardReview) => verdictOf(c) !== "unlucky";
+
+/** "3 from 2 mistakes, 1 from a close call, 2 unlucky": what a list of costly cards cost, in tricks, by verdict. */
+function breakdown(cards: CardReview[], charged: (c: CardReview) => number): string {
+  const by = (k: Kind) => cards.filter((c) => verdictOf(c) === k);
+  const t = (cs: CardReview[]) => cs.reduce((a, c) => a + charged(c), 0);
+  const [m, cl, g, u] = (["mistake", "close", "guess", "unlucky"] as Kind[]).map(by);
+  const name = (cs: CardReview[], one: string, many: string) => (cs.length === 1 ? one : `${cs.length} ${many}`);
+  const parts = [
+    t(m) ? [t(m), name(m, "a mistake", "mistakes")] : null,
+    t(cl) ? [t(cl), name(cl, "a close call", "close calls")] : null,
+    t(g) ? [t(g), name(g, "a later guess", "later guesses")] : null,
+  ].filter((x): x is [number, string] => !!x);
+  const unlucky = t(u);
+  if (parts.length === 1 && !unlucky) return parts[0][1];
+  return [...parts.map(([n, w]) => `${n} from ${w}`), unlucky ? `${unlucky} unlucky` : ""].filter(Boolean).join(", ") || (unlucky ? "unlucky" : "");
+}
 
 /** A card that cost a trick with all cards seen, weighed on the layouts its player could not rule out:
- * a mistake when another card was clearly the better bet, unlucky when the card played was as good a bet or better. */
-function Verdict({ c, goal }: { c: CardReview; goal: string }) {
+ * a mistake when another card was clearly the better bet (with the rule of thumb it broke, when one fits), a close
+ * call when it was only a little better, a guess when it was better only with a right guess later, unlucky when the
+ * card played was as good a bet or better. */
+function Verdict({ c, goal, rule, onRule }: { c: CardReview; goal: string; rule?: string; onRule?: () => void }) {
   const o = c.odds!;
   const pct = (n: number) => <><b>{n}%</b> of the time</>;
   if (o.tricks == null)
@@ -34,15 +89,36 @@ function Verdict({ c, goal }: { c: CardReview; goal: string }) {
       </div>
     );
   const tricks = `${o.tricks} ${o.tricks === 1 ? "trick" : "tricks"}`;
-  if (isMistake(c)) {
+  const v = verdictOf(c);
+  if (v === "mistake") {
     const other = o.hindsight && o.hindsight !== o.best;
     return (
       <div className="odds">
         <span className="tag mistake">Mistake</span> Better bet <Card card={o.best} />: {tricks} <b>{o.best_pct}%</b> vs{" "}
         <b>{o.played}%</b>.{other && <> <Card card={o.hindsight!} /> would have worked this time.</>}
+        {rule && onRule && (
+          <>
+            {" "}<span className="muted">Rule:</span>{" "}
+            <button className="text-link rule-link" onClick={onRule}>{rule}</button>
+          </>
+        )}
       </div>
     );
   }
+  if (v === "close")
+    return (
+      <div className="odds">
+        <span className="tag close">Close call</span> <Card card={o.best} /> was a little better: {tricks} <b>{o.best_pct}%</b> vs{" "}
+        <b>{o.played}%</b>.
+      </div>
+    );
+  if (v === "guess")
+    return (
+      <div className="odds">
+        <span className="tag close">Needs a guess</span> <Card card={o.best} /> is better on paper, but only if you guess right
+        later in the hand: {tricks} <b>{o.best_pct}%</b> vs <b>{o.played}%</b>.
+      </div>
+    );
   const h = o.hindsight ?? c.best[0];
   const close = o.hindsight_pct == null || o.played - o.hindsight_pct < 10;
   return (
@@ -123,7 +199,7 @@ function TrickPopup({ c, result, me, who, line, onClose }: {
 }) {
   const trick = trickOf(result, c.trick)!;
   const pos = compass(me);
-  const better = c.odds ? (isMistake(c) ? c.odds.best : c.odds.hindsight ?? c.best[0]) : c.best[0];
+  const better = c.odds ? (betterBet(c) ? c.odds.best : c.odds.hindsight ?? c.best[0]) : c.best[0];
   // the hands on show, as at the table: yours and dummy's, and the hand the card came from if it's neither
   const dummy = result.contract ? partnerOf(result.contract.declarer) : undefined;
   const shown = new Set<Seat>([me, c.seat, ...(dummy ? [dummy] : [])]);
@@ -185,7 +261,7 @@ function TrickPopup({ c, result, me, who, line, onClose }: {
         <div className="review trick-review">{line}</div>
         {better && (
           <p className="small muted">
-            <span className="hint-ring card-ring"><SuitText text={cardLabel(better)} /></span>, {isMistake(c) ? "the better bet" : "the card that would have worked this time"}. Hands and trick counts as they were before the trick.
+            <span className="hint-ring card-ring"><SuitText text={cardLabel(better)} /></span>, {betterBet(c) ? "the better bet" : "the card that would have worked this time"}. Hands and trick counts as they were before the trick.
           </p>
         )}
       </div>
@@ -281,6 +357,8 @@ export default function ReviewPanel({ result, me, nameOf, help, watching, par, h
   const [everyone, setEveryone] = useState(false);
   const [alternatives, setAlternatives] = useState(false);
   const [open, setOpen] = useState<CardReview | null>(null);
+  const [rule, setRule] = useState<string | null>(null); // a rule of thumb's page, from a Mistake's Rule link
+  const ruleTitles = useRuleTitles(!!result.review?.play?.cards?.some((c) => c.rule));
   const pulls = useRef<Record<string, HTMLDetailsElement | null>>({});
   const raw = result.review;
   const review = raw && !raw.error ? raw : undefined;
@@ -348,7 +426,8 @@ export default function ReviewPanel({ result, me, nameOf, help, watching, par, h
         </>
       )}
       {charged(c) <= 0 ? null : c.odds ? (
-        <Verdict c={c} goal={c.odds.goal === "make" ? `makes ${contract}` : `beats ${contract}`} />
+        <Verdict c={c} goal={c.odds.goal === "make" ? `makes ${contract}` : `beats ${contract}`}
+          rule={c.rule ? ruleTitles[c.rule] : undefined} onRule={c.rule ? () => setRule(c.rule!) : undefined} />
       ) : (
         <>
           {" "}Better: {c.best.slice(0, 4).map((b, j) => (
@@ -361,17 +440,16 @@ export default function ReviewPanel({ result, me, nameOf, help, watching, par, h
           {review?.odds_pending && <div className="odds muted">Working out the odds…</div>}
         </>
       )}
+      {charged(c) > 0 && c.why && (
+        <div className="odds muted">
+          <SuitText text={`Why: ${whyText(c.why, nameOf, me)}`} />
+        </div>
+      )}
     </>
   );
 
   // the summary lines
-  const mistakes = costly.filter((c) => ours(c.by) && isMistake(c));
-  const unlucky = costly.filter((c) => ours(c.by) && c.odds && !isMistake(c));
-  const m = mistakes.reduce((a, c) => a + charged(c), 0);
-  const u = unlucky.reduce((a, c) => a + charged(c), 0);
-  const whyLost = m && u ? `${m} from ${mistakes.length === 1 ? "a mistake" : "mistakes"}, ${u} unlucky`
-    : m ? (mistakes.length === 1 ? "a mistake" : `${mistakes.length} mistakes`)
-    : u ? "unlucky" : "";
+  const whyLost = breakdown(costly.filter((c) => ours(c.by) && c.odds), charged);
   const second = review?.second?.[me];
   const impsOf = (s: Second) => (
     <b className={s.imps > 0 ? "plus-ink" : s.imps < 0 ? "minus-ink" : "muted"}>
@@ -458,13 +536,7 @@ export default function ReviewPanel({ result, me, nameOf, help, watching, par, h
                     const mine = costly.filter((c) => c.by === s);
                     const lost = mine.reduce((a, c) => a + charged(c), 0);
                     // in tricks, like the total: "−3 tricks (2 from a mistake, 1 unlucky)"
-                    const ms = mine.filter(isMistake);
-                    const mt = ms.reduce((a, c) => a + charged(c), 0);
-                    const ut = mine.filter((c) => c.odds && !isMistake(c)).reduce((a, c) => a + charged(c), 0);
-                    const why = [
-                      mt && `${mt} from ${ms.length === 1 ? "a mistake" : `${ms.length} mistakes`}`,
-                      ut && `${ut} unlucky`,
-                    ].filter(Boolean).join(", ");
+                    const why = breakdown(mine.filter((c) => c.odds), charged);
                     const declaring = play.cards.some((c) => c.by === s && c.role === "declarer");
                     return (
                       <tr key={s} className={s === me ? "me" : ""}>
@@ -541,6 +613,15 @@ export default function ReviewPanel({ result, me, nameOf, help, watching, par, h
           Play this deal again
         </button>
       ) : null}
+      {rule &&
+        createPortal(
+          <div className="sheet-backdrop" onClick={() => setRule(null)}>
+            <div className="sheet" onClick={(e) => e.stopPropagation()}>
+              <ConventionPage id={rule} rule back="Review" practicing={false} onBack={() => setRule(null)} />
+            </div>
+          </div>,
+          document.body,
+        )}
       {open && <TrickPopup c={open} result={result} me={me} who={who} line={costLine(open)} onClose={() => setOpen(null)} />}
       {help && (help.hints || help.undos || help.coach) ? (
         <p className="muted small">

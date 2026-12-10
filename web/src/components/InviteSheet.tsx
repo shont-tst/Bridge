@@ -21,14 +21,14 @@ export default function InviteSheet({ account, view, room, onClose }: {
   const [copied, setCopied] = useState(false);
 
   const url = `${location.origin}/?room=${room}`;
-  const text = `${account.user?.name ?? "A friend"} wants to play a game of bridge`;
+  const text = `${account.user?.name ?? "A friend"} wants to play a game now. Join my table:`;
   // the phone's share sheet where there is one, otherwise copy the link
   const share = () => {
     if (navigator.share) {
       navigator.share({ title: APP_NAME, text, url }).catch(() => {});
       return;
     }
-    navigator.clipboard?.writeText(`${text}: ${url}`).then(() => {
+    navigator.clipboard?.writeText(`${text} ${url}`).then(() => {
       setCopied(true);
       window.setTimeout(() => setCopied(false), 2000);
     }, () => {});

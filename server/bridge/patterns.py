@@ -14,6 +14,8 @@ All of it comes from the saved board (hands, play and the app's double-dummy rev
 from __future__ import annotations
 
 from .core.cards import SEATS, partner, rank_value, same_side
+from .game.rules import rule_of
+from .game.verdict import verdict
 
 KINDS = ("opening lead", "lead", "follow", "ruff", "discard")
 
@@ -90,13 +92,10 @@ def costly_cards(rec: dict, seat: str) -> tuple[list[dict], dict[str, int]]:
         whose = "you" if x["by"] == seat else "bot partner" if x["by"] == partner(seat) and x["by"] in bots else None
         if not whose or x.get("lost", 0) <= 0:
             continue
-        o = x.get("odds")
-        verdict = None
-        if o:
-            verdict = "mistake" if o.get("better", o.get("best") != x["card"] and o.get("best_pct", 0) > o.get("played", 0)) \
-                else "unlucky"
-        out.append({"trick": x["trick"], "card": x["card"], "whose": whose, "lost": x["lost"], "verdict": verdict,
-                    "best": x.get("best") or [], **k, "asked": asked.get(i, [])})
+        v = verdict(x)
+        rule = rule_of(rec, i, x) if v == "mistake" else None
+        out.append({"trick": x["trick"], "card": x["card"], "whose": whose, "lost": x["lost"], "verdict": v,
+                    "best": x.get("best") or [], **k, "asked": asked.get(i, []), **({"rule": rule} if rule else {})})
     return out, mine
 
 

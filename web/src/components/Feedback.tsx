@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { api, loadToken } from "../account";
-import { VERSION } from "../version";
+import { loadToken } from "../account";
+import { sendFeedback } from "../report";
 
 /** The Feedback pull-down: a suggestion box. Suggestions go to the site's owner to read. Only for signed-in players:
  * guests don't see it, and the server refuses theirs.
@@ -22,7 +22,7 @@ export default function Feedback({ about, intro, placeholder, optional, bare }: 
     setState("sending");
     setErr(null);
     try {
-      await api("/api/feedback", { text, version: VERSION, ...about }, loadToken());
+      await sendFeedback(text, about);
       setText("");
       setState("sent");
     } catch (e) {

@@ -15,7 +15,9 @@ from .bots.signals import METHODS
 
 from .core.auction import Auction
 from .core.cards import SEATS, partner, rank_value
+from .game.rules import RULES, rule_of
 from .game.second import fill_split
+from .game.verdict import verdict
 from .stats import board_facts
 
 SUIT = {"S": "♠", "H": "♥", "D": "♦", "C": "♣", "N": "NT"}
@@ -27,14 +29,20 @@ LEADS_NAME = ("Standard leads: top of a sequence, ace from ace-king, an ace agai
               "away from it, top of two cards, low from three to an honor, top of three small, fourth best from four "
               "or more")
 
+# the review's verdicts on a costly card (game/verdict.py), as the AI coach reads them
+VERDICT_NAMES = {"mistake": "mistake", "close": "close call", "guess": "needs a later guess", "unlucky": "unlucky"}
+
 # What the AI is told when it connects (the MCP "instructions"), so it coaches the way the app does.
 INSTRUCTIONS = """You are coaching a player of {name}, a bridge app where people play with and against bots.
 Use these tools to see the player's hands. Explain in plain, friendly words, as a patient bridge teacher would.
 
 - Trust the facts in the tools. "dd" figures are double-dummy (every card seen); "odds" are how often a card works
-  on the layouts that fit what the player could see. A card marked "mistake" was the worse bet at the time; one marked
-  "unlucky" was as good a bet or better and the cards just lay badly. Never invent your own analysis of where the
-  cards are, and never second-guess the double-dummy numbers.
+  on the layouts that fit what the player could see. A card marked "mistake" was clearly the worse bet at the time
+  (another card worked at least 25 points more often); a "close call" was worse by 10 to 24 points, and "needs a later
+  guess" was a better card only if the player also guessed right at their next decision: neither counts as a mistake.
+  One marked "unlucky" was as good a bet or better and the cards just lay badly. A mistake may name the rule of thumb
+  it broke (rule_of_thumb, such as "Second hand low"); the app has a short page on each in Learn & practice. Never
+  invent your own analysis of where the cards are, and never second-guess the double-dummy numbers.
 - The bidding follows the No Fear Bridge cheat sheet (Standard American, 15-17 1NT, 5-card majors), plus any
   conventions listed for the table. Each call comes with what it meant in this system: explain from that.
   defensive_signals says how the table's defenders signal (none, Standard, or Upside-down). opening_leads says
@@ -139,7 +147,7 @@ def _tricks(play: list, trump: str | None, asked: dict[int, list[str]] | None = 
 
 
 def _review(review: dict | None, seat: str, asked_calls: dict | None = None,
-            asked_cards: dict | None = None) -> dict | None:
+            asked_cards: dict | None = None, rec: dict | None = None) -> dict | None:
     """The app's review, cut to what a coach needs: costly calls and cards, each with the app's verdict."""
     if not review or review.get("error"):
         return None
@@ -157,12 +165,17 @@ def _review(review: dict | None, seat: str, asked_calls: dict | None = None,
         row = {"trick": c["trick"], "seat": SEAT[c["seat"]], "chosen_by": SEAT[c["by"]],
                "by_you": c["by"] == seat, "card": card(c["card"]),
                "dd_tricks_lost": c["lost"], "dd_best": [card(x) for x in c.get("best") or []]}
+        if c.get("why"):
+            row["why"] = why_text(c["why"])
         if asked_cards and i in asked_cards and c["by"] == seat:
             row["you_asked_first"] = _asked(asked_cards[i])
         o = c.get("odds")
         if o:
-            mistake = o.get("better", o.get("best") != c["card"] and o.get("best_pct", 0) > o.get("played", 0))
-            row["verdict"] = "mistake" if mistake else "unlucky"
+            row["verdict"] = VERDICT_NAMES[verdict(c)]
+            if row["verdict"] == "mistake" and (rule := rule_of(rec or {}, i, c)):
+                row["rule_of_thumb"] = RULES[rule]["title"]
+            if o.get("guess"):
+                row["better_bet_after_later_guess"] = f"{o.get('guess_pct')}%"
             row["odds"] = {"card_played_works": f"{o['played']}%", "best_bet": card(o["best"]),
                            "best_bet_works": f"{o['best_pct']}%", "layouts": o.get("samples")}
             if o.get("hindsight"):
@@ -269,7 +282,7 @@ def board_sheet(rec: dict, seat: str | None = None) -> dict:
         "your_score": rec.get("score_ns", 0) * sign,
         "play": _tricks(rec.get("play") or [], c["strain"] if c else None, asked_cards),
         "double_dummy": _dd(rec.get("dd"), seat),
-        "review": _review(rec.get("review"), seat, asked_calls, asked_cards),
+        "review": _review(rec.get("review"), seat, asked_calls, asked_cards, rec),
         "you_used": {"hints": help_.get("hints", 0), "undos": help_.get("undos", 0),
                      "ai_coach_questions": help_.get("coach", 0)},
     }
@@ -334,10 +347,20 @@ def table_sheet(state: dict) -> dict:
     return out
 
 
+def why_text(why: dict | None) -> str | None:
+    """A reason from bots/reasons.py in words, with the seat it names filled in."""
+    if not why:
+        return None
+    return why["text"].replace("{seat}", SEAT.get(why.get("seat"), "")) if why.get("seat") else why["text"]
+
+
 def hint_sheet(hint: dict) -> dict:
     """The app's own Hint (Table.hint / card_hint), in the same words as the rest of the sheets."""
     if hint.get("phase") == "bidding":
-        return {"suggested_call": call_text(hint["call"]), "meaning": hint.get("text")}
+        out = {"suggested_call": call_text(hint["call"]), "meaning": hint.get("text")}
+        if hint.get("why"):
+            out["why"] = why_text(hint["why"])
+        return out
     out = {"suggested_card": card(hint["card"]), "playing_for": SEAT.get(hint.get("seat"))}
     if hint.get("equal"):
         out["equally_good"] = [card(c) for c in hint["equal"]]
@@ -350,4 +373,6 @@ def hint_sheet(hint: dict) -> dict:
                                  if hint["extra"]["label"][0].isdigit() else
                                  f"{card(o['card'])} sets it two down on {o['pct']}% of layouts"
                                  for o in hint["extra"]["odds"]]
+    if hint.get("why"):
+        out["why"] = why_text(hint["why"])
     return out

@@ -1,6 +1,7 @@
 import { VERSION } from "./version";
 import { deviceId, deviceName } from "./connection";
 import type { TableBrief } from "./types";
+import { ago, noteError, noteProblem } from "./diag";
 
 /** Playing with no internet, or none good enough: the server's own game runs on this phone (public/offline/worker.js,
  * server/bridge/local.py), and the table it plays is kept here until the server can take it back.
@@ -17,8 +18,7 @@ const CARRY = "bridge-carry"; // the server table's latest copy: {room, snap (JS
 const BOARDS = "bridge-offline-boards"; // finished boards for your account: [{user, rec}]
 const DROPS = "bridge-offline-drops"; // boards Undo took back after they went to your account
 const READY = "bridge-offline-ready"; // the version whose engine files are all on this phone
-const WHERE = "bridge-bots-here"; // "0": the server plays the bots while there's internet (the menu's switch)
-const SPEED = "bridge-speed"; // this month's speed check: {month, here, server (seconds), asked}
+const SPEED = "bridge-speed"; // the latest speed check: {at (ms), here, server (seconds), power}
 
 
 interface Kept {
@@ -54,13 +54,14 @@ export function offlineReady(): boolean {
   return offlineSupported() && read<string | null>(READY, null) === VERSION;
 }
 
-/** Bot tables play on this phone (the default), not the server. */
+/** Bot tables play on this device, not the server: chosen by the app, never by a switch. Yes once a speed check has
+ * found this device as fast as the server or faster (SLOWER). A new device plays on the server until its first
+ * check (checkSpeedSoon, as the app opens), so a slow one never has a slow first game. The check runs again when the
+ * charger goes in or out, so a laptop that slows down on battery moves its bots to the server from the next board. A slow device plays here too when the server is
+ * nearly full (POST /api/rooms answers `play_here`, and Lobby.tsx falls back), and with no internet. */
 export function botsHere(): boolean {
-  return read<string | null>(WHERE, null) !== "0";
-}
-
-export function setBotsHere(on: boolean) {
-  write(WHERE, on ? "1" : "0");
+  const s = read<Speed | null>(SPEED, null);
+  return !!s && s.here > 0 && s.server > 0 && s.here / s.server <= SLOWER;
 }
 
 const key = (r: any) => `${r.finished_at}-${r.room}-${r.board}`;
@@ -150,6 +151,7 @@ class Engine {
   booted: Promise<void>;
   started: Promise<void> | null = null;
   room: string | null = null; // the table it's playing
+  dropped = false; // let go (dropEngine): anything it said just before, still on its way, is no longer wanted
   sockets = new Map<number, { hear: (text: string) => void }>();
   next = 1;
 
@@ -167,7 +169,41 @@ class Engine {
       }));
     }
     this.game.addEventListener("message", (ev) => this.heard(ev.data as Msg));
+    // for a feedback report: when each copy last said anything, and anything that went wrong
+    this.game.addEventListener("message", (ev) => {
+      this.heardAt.game = Date.now();
+      if ((ev.data as Msg).op === "error") noteError("game engine", (ev.data as Msg).message);
+    });
+    this.game.addEventListener("error", (e) => noteError("game engine", e.message || "stopped"));
+    this.helper?.addEventListener("message", (ev) => {
+      this.heardAt.helper = Date.now();
+      const m = ev.data as Msg;
+      if (m.op === "fault" || m.op === "error") noteError("background engine", m.message);
+    });
+    this.helper?.addEventListener("error", (e) => noteError("background engine", e.message || "stopped"));
     this.booted = Promise.all(boots).then(() => undefined);
+    this.booted.then(() => (this.ready = Date.now()), (e) => noteError("engine start", (e as Error).message));
+  }
+
+  heardAt = { game: 0, helper: 0 };
+  ready = 0; // when it finished starting
+  readonly made = Date.now();
+  readonly version = VERSION; // the engine.zip it asked for
+
+  /** Whether `w` answers a ping within a second and a half: Python busy with a long job (or stopped) doesn't. */
+  ping(w: Worker): Promise<boolean> {
+    const id = this.next++;
+    return new Promise((resolve) => {
+      const done = (yes: boolean) => {
+        w.removeEventListener("message", on);
+        clearTimeout(timer);
+        resolve(yes);
+      };
+      const on = (ev: MessageEvent) => (ev.data as Msg).op === "pong" && (ev.data as Msg).id === id && done(true);
+      const timer = window.setTimeout(() => done(false), 1500);
+      w.addEventListener("message", on);
+      w.postMessage({ op: "ping", id });
+    });
   }
 
   private ask(w: Worker, m: Msg, answer: string, transfer: Transferable[] = []): Promise<Msg> {
@@ -187,11 +223,17 @@ class Engine {
   }
 
   private heard(m: Msg) {
+    if (this.dropped) return; // a last copy of a table just quit mustn't bring it back to Your tables
     if (m.op === "post") {
-      if (m.conn === 0) kept(JSON.parse(m.text));
+      if (m.conn === 0) {
+        const said = JSON.parse(m.text);
+        if (said.type === "fault") noteError("game engine", said.message); // a hint that failed, say (bridge/local.py)
+        else kept(said);
+      }
       else this.sockets.get(m.conn)?.hear(m.text);
     } else if (m.op === "fault") {
       console.warn("offline engine:", m.message);
+      noteError("game engine", m.message);
     }
   }
 
@@ -205,13 +247,84 @@ class Engine {
       this.ask(this.game, { op: "start", snapshot, code: room, settings: fresh?.settings ?? {}, practice: fresh?.practice }, "started").then(() => undefined),
     );
     void this.started.then(() => window.setTimeout(() => void checkSpeed(this), 3000), () => {});
+    void this.started.then(() => window.setTimeout(() => void selfCheck(this), 8000), () => {});
     return this.started;
+  }
+
+  /** The background engine's self-check (bridge/local.py LocalHost.self_check), as {ok, where, why, seconds}. */
+  check(): Promise<{ ok: boolean; where?: string; why?: string; seconds?: number }> {
+    const id = this.next++;
+    return new Promise((resolve) => {
+      const on = (ev: MessageEvent) => {
+        const r = ev.data as Msg;
+        if (r.op !== "check" || r.id !== id) return;
+        this.game.removeEventListener("message", on);
+        try {
+          resolve(JSON.parse(r.text));
+        } catch {
+          resolve({ ok: false, why: "unreadable answer" });
+        }
+      };
+      this.game.addEventListener("message", on);
+      this.game.postMessage({ op: "check", id });
+    });
+  }
+
+  /** Waits until the copy that runs the speed check (bench) isn't busy, say with a hint, so the check never holds one
+   * up. Python busy with a job doesn't answer a ping. False if it stays busy for two minutes: the check waits for the
+   * next table. */
+  async idle(): Promise<boolean> {
+    const w = this.helper ?? this.game;
+    for (let i = 0; i < 12; i++) {
+      if (this.dropped) return false;
+      if (await this.ping(w)) return true;
+      await new Promise((r) => window.setTimeout(r, 10000));
+    }
+    return false;
   }
 
   /** Seconds this device takes over the speed check (server/bridge/game/speed.py), on the helper when there is one,
    * so the game doesn't wait. */
   bench(): Promise<number> {
     return this.ask(this.helper ?? this.game, { op: "bench" }, "bench").then((r) => Number(r.seconds));
+  }
+
+  /** A job from the server at a table there: this player's own hint, card odds layouts or second table
+   * (server/bridge/game/offload.py), worked out on the helper when there is one. Answers JSON text. */
+  working = new Map<number, number>(); // jobs from the server not answered yet: when each came
+
+  work(job: string): Promise<string> {
+    const id = this.next++;
+    const w = this.helper ?? this.game;
+    this.working.set(id, Date.now());
+    return this.booted.then(() => new Promise((resolve) => {
+      const on = (ev: MessageEvent) => {
+        const r = ev.data as Msg;
+        if (r.op !== "work" || r.id !== id) return;
+        w.removeEventListener("message", on);
+        this.working.delete(id);
+        resolve(r.text);
+      };
+      w.addEventListener("message", on);
+      w.postMessage({ op: "work", id, job });
+    }));
+  }
+
+  /** Feedback about this table: the board report the server would add to the note (bridge/local.py LocalHost.report). */
+  report(about: object): Promise<Record<string, unknown>> {
+    const id = this.next++;
+    return new Promise((resolve, reject) => {
+      const on = (ev: MessageEvent) => {
+        const r = ev.data as Msg;
+        if (r.op !== "report" || r.id !== id) return;
+        this.game.removeEventListener("message", on);
+        const out = JSON.parse(r.text);
+        if (out.error) reject(new Error(out.error));
+        else resolve(out.about);
+      };
+      this.game.addEventListener("message", on);
+      this.game.postMessage({ op: "report", id, text: JSON.stringify(about) });
+    });
   }
 
   open(sock: { hear: (text: string) => void }) {
@@ -231,61 +344,158 @@ class Engine {
 }
 
 // --- is the server faster? ------------------------------------------------------------------------------------
-// Once a month, the first time a table opens here with internet, this device and the server each time the same piece
-// of bot thinking. The server times its share live, alongside every other table's bots, so a busy server is slower.
-// If this device takes more than SLOWER times as long, the app suggests letting the server play the bots (App.tsx).
-export const SLOWER = 1.25;
+// Each time the app opens (App.tsx), and at a table (on this device: Engine.table, or on the server: checkSpeedSoon)
+// when the last check is more than STALE old, this device and the server each time the same piece of bot thinking. The server times its share live, alongside every other table's bots, so a busy
+// server is slower. If this device takes more than SLOWER times as long, the server plays the bots (botsHere), and
+// tables move between the two between boards (App.tsx). A laptop can think twice as fast plugged in as on battery, so
+// where the browser says (Chrome and Edge, not Safari or Firefox), the check also runs again when the charger goes in
+// or out (onChargerChange). The device's share runs when its engine isn't busy, and never holds up the game.
+export const SLOWER = 1; // slower at all: the server (it was 1.25 until 2.94)
+const STALE = 60 * 60_000; // an iPad or a laptop tab can stay open for days, and Safari never says when the charger changes
 interface Speed {
-  month: string;
+  at: number; // when, ms
   here: number;
   server: number;
-  asked?: boolean;
+  power?: "charger" | "battery"; // where the browser says
 }
-const month = () => {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-};
-let checking = false;
+let checking: Promise<boolean> | null = null; // the check running now
 const slowWatchers = new Set<() => void>();
+const due = () => {
+  const at = read<Partial<Speed> | null>(SPEED, null)?.at; // an older check, kept by month, has none
+  return !at || Date.now() - at >= STALE;
+};
 
-async function checkSpeed(e: Engine) {
-  if (checking || !botsHere() || !navigator.onLine || read<Speed | null>(SPEED, null)?.month === month()) return;
-  checking = true;
-  try {
-    const server = fetch("/api/speed", { cache: "no-store" }).then((r) => (r.ok ? r.json() : null));
-    const here = await e.bench();
-    const s = await server;
-    if (!s || s.version !== VERSION || !(s.seconds > 0) || !(here > 0)) return; // try again next time
-    write(SPEED, { month: month(), here, server: s.seconds });
-    slowWatchers.forEach((fn) => fn());
-  } catch {
-    /* no answer: try again next time */
-  } finally {
-    checking = false;
+/** Runs the check if the last one is more than STALE old, or `again` (the app opening, Check again, or the charger
+ * going in or out).
+ * True when a result is kept. A check already running is waited for rather than run twice. */
+function checkSpeed(e: Engine, again = false): Promise<boolean> {
+  if (checking) return checking;
+  if (!navigator.onLine || (!again && !due())) return Promise.resolve(false);
+  checking = (async () => {
+    try {
+      if (document.hidden) return retryWhenSeen(); // a phone asleep or another app in front: its clock runs, the engine doesn't
+      if (!(await e.idle())) return false; // busy all along: try again next time
+      const server = fetch("/api/speed", { cache: "no-store" }).then((r) => (r.ok ? r.json() : null));
+      const before = hides;
+      let here = await e.bench();
+      // a much slower time than last check's is more likely a pause (a call coming in, say) than a slower device: once more
+      const last = read<Partial<Speed> | null>(SPEED, null);
+      if (last?.here && here > 3 * last.here && hides === before && !document.hidden) here = Math.min(here, await e.bench());
+      if (hides !== before || document.hidden) return retryWhenSeen(); // put away part way: the time counts the sleep too
+      const s = await server;
+      if (!s || s.version !== VERSION || !(s.seconds > 0) || !(here > 0)) return false; // try again next time
+      write(SPEED, { at: Date.now(), here, server: s.seconds, power: await power() } satisfies Speed);
+      slowWatchers.forEach((fn) => fn());
+      return true;
+    } catch {
+      return false; // no answer: try again next time
+    } finally {
+      checking = null;
+    }
+  })();
+  return checking;
+}
+
+// The app put away (phone locked, another app in front): the engine stops, but the clock it times itself with goes on,
+// so a check that spans it would come out many times too slow ("0× the server's speed"). Such a check is dropped, and
+// runs again once the app is back in front.
+let hides = 0;
+let retrying = false;
+if (typeof document !== "undefined") document.addEventListener("visibilitychange", () => document.hidden && hides++);
+function retryWhenSeen(): false {
+  if (!retrying) {
+    retrying = true;
+    const back = () => {
+      if (document.hidden) return;
+      document.removeEventListener("visibilitychange", back);
+      retrying = false;
+      window.setTimeout(() => checkSpeedSoon(true), 2000);
+    };
+    document.addEventListener("visibilitychange", back);
   }
+  return false;
 }
 
-/** How many times as long as the server this device took on this month's speed check, when that's enough to
- * suggest the server and it hasn't been asked yet; else null. */
-export function slowerHere(): number | null {
-  const s = read<Speed | null>(SPEED, null);
-  if (!s || s.asked || s.month !== month() || !botsHere()) return null;
-  const ratio = s.here / s.server;
-  return ratio > SLOWER ? ratio : null;
+// --- the charger ------------------------------------------------------------------------------------------------
+type Battery = EventTarget & { charging: boolean };
+let battery: Promise<Battery | null> | null = null;
+const theBattery = () =>
+  (battery ??= (navigator as { getBattery?: () => Promise<Battery> }).getBattery?.().catch(() => null) ?? Promise.resolve(null));
+const power = async (): Promise<Speed["power"]> => {
+  const b = await theBattery();
+  return b ? (b.charging ? "charger" : "battery") : undefined;
+};
+
+/** Calls `fn` a little after a charger goes in or out (where the browser says), once the device has settled into its
+ * new speed and a wobbly plug has stopped wobbling. Returns a function that stops it. */
+export function onChargerChange(fn: () => void): () => void {
+  let timer = 0;
+  let b: Battery | null = null;
+  let stopped = false;
+  const changed = () => {
+    clearTimeout(timer);
+    timer = window.setTimeout(fn, 10000);
+  };
+  void theBattery().then((got) => {
+    if (stopped || !got) return;
+    b = got;
+    b.addEventListener("chargingchange", changed);
+  });
+  return () => {
+    stopped = true;
+    clearTimeout(timer);
+    b?.removeEventListener("chargingchange", changed);
+  };
 }
 
-/** How fast this device is next to the server on its latest speed check (2 = twice as fast), for the ☰ menu; null
- * before the first check. */
+/** How fast this device is next to the server on its latest speed check (2 = twice as fast), for the account menu's
+ * Bots and hints note; null before the first check. */
 export function speedVsServer(): number | null {
   const s = read<Speed | null>(SPEED, null);
   return s && s.here > 0 && s.server > 0 ? s.server / s.here : null;
 }
 
-/** The suggestion was answered (either way): not again until next month's check. */
-export function slowAsked() {
-  const s = read<Speed | null>(SPEED, null);
-  if (s) write(SPEED, { ...s, asked: true });
-  slowWatchers.forEach((fn) => fn());
+/** As the app opens and when the charger goes in or out (`again`), and at a table on the server when the last check
+ * is more than STALE old:
+ * get the engine ready in the background if it isn't, and run the check, so the device learns whether to play its bots itself from the next
+ * board on. */
+export function checkSpeedSoon(again = false) {
+  if (checking || !offlineSupported() || !navigator.onLine || (!again && !due())) return;
+  void prepareOffline().then((ok) => {
+    if (!ok) return;
+    const e = theEngine();
+    return e.booted.then(() => checkSpeed(e, again)).then(() => {
+      if (!botsHere() && engine === e && !e.started) dropEngine(); // a slow device: free its memory for the game
+    });
+  }, () => {});
+}
+
+/** The menu's Check again: a new check right away, however recent the last one. Uses the
+ * table's engine when one is playing here, or starts one for the check and lets it go after, as checkSpeedSoon does.
+ * True when a new result is kept. */
+export async function checkSpeedNow(): Promise<boolean> {
+  if (checking) return checking;
+  if (!navigator.onLine || !(await prepareOffline().catch(() => false))) return false;
+  const e = theEngine();
+  try {
+    await e.booted;
+    return await checkSpeed(e, true);
+  } catch {
+    return false;
+  } finally {
+    if (!botsHere() && engine === e && !e.started) dropEngine();
+  }
+}
+
+/** This device works out its player's own hints, card odds and second table at tables on the server: it plays its
+ * bots itself (it's as fast as the server or faster) and the engine's files are here. */
+export function helpsServer(): boolean {
+  return botsHere() && offlineReady();
+}
+
+/** Do one job for the server (see Engine.work); with the engine started first if it isn't yet. */
+export function deviceWork(job: string): Promise<string> {
+  return theEngine().work(job);
 }
 
 export function onSpeedChecked(fn: () => void): () => void {
@@ -294,8 +504,47 @@ export function onSpeedChecked(fn: () => void): () => void {
 }
 
 let engine: Engine | null = null;
+
+/** For a feedback report (diag.ts): this device's speed against the server, and how its two engine copies are doing. */
+const CHECKED = "bridge-helper-check"; // the background engine's self-check: the version it last ran for, and how it went
+
+type Checked = { version: string; ok: boolean; where?: string; why?: string; seconds?: number; at: number };
+
+/** Once per version on each device, a few seconds after a table opens here: does work meant for the background
+ * engine really run there? If not, the app says so on its own (report.ts), since hints could then be lost. */
+async function selfCheck(e: Engine) {
+  if (!e.helper || read<Checked | null>(CHECKED, null)?.version === VERSION) return;
+  const r = await e.check();
+  write(CHECKED, { ...r, version: VERSION, at: Date.now() } satisfies Checked);
+  if (!r.ok) noteProblem(`the background engine's self-check failed (${r.why ?? r.where ?? "no answer"})`);
+}
+
+export async function engineStatus(): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  const s = read<Partial<Speed> | null>(SPEED, null);
+  out.speed = s?.here && s.server
+    ? `${(s.server / s.here).toFixed(2)}× the server (${s.at ? ago(s.at) : "an older check"}${s.power ? `, on ${s.power}` : ""})`
+    : "not checked yet";
+  const e = engine;
+  if (!e) {
+    out.engine = "not started";
+    return out;
+  }
+  const [game, helper] = await Promise.all([e.ping(e.game), e.helper ? e.ping(e.helper) : Promise.resolve(null)]);
+  const say = (answers: boolean | null, heard: number) =>
+    answers === null ? "none" : `${answers ? "answers" : "no answer (busy or stopped)"}, last heard ${ago(heard)}`;
+  out.engine = `version ${e.version}, ${e.ready ? `started ${ago(e.ready)}` : `starting for ${ago(e.made).replace(" ago", "")}`}` +
+    (e.room ? `, table ${e.room.slice(0, 8)}` : "");
+  out.game = say(game, e.heardAt.game);
+  out.background = say(helper, e.heardAt.helper);
+  const c = read<Checked | null>(CHECKED, null);
+  if (c) out.self_check = `${c.ok ? "passed" : `failed: ${c.why ?? c.where ?? "?"}`} on ${c.version}, ${c.seconds ?? "?"} s`;
+  if (e.working.size) out.jobs = `${e.working.size} from the server, oldest ${ago(Math.min(...e.working.values()))}`;
+  return out;
+}
 const theEngine = () => (engine ??= new Engine());
 function dropEngine() {
+  if (engine) engine.dropped = true;
   engine?.game.terminate();
   engine?.helper?.terminate();
   engine = null;
@@ -313,6 +562,16 @@ export function retireEngine() {
   dropEngine();
   warmEngine();
 }
+
+let quitDone: Promise<unknown> = Promise.resolve();
+
+/** A table being quit (App.tsx quit): Your tables asks the server for its list once that's through, or the list can
+ * come back with the table still on it. */
+export function quitting(p: Promise<unknown>) {
+  quitDone = p.catch(() => {});
+}
+
+export const afterQuit = () => quitDone;
 
 /** Start the engine early (it takes a few seconds), e.g. when the server stops answering. */
 export function warmEngine() {
@@ -332,10 +591,15 @@ export function parkWith(fn: ((snap: object) => void) | null) {
   parking = fn;
 }
 
+// the table here that another device carried on with (by when it was started, as one started here is always "HOME"):
+// a last copy of it from the engine as this phone lets it go doesn't keep it here, or Your tables would list it twice
+let given: number | null = null;
+
 function kept(m: { type: string; snap: object; boards?: { user: string | null; rec: any }[]; drop?: { user: string | null; rec: any }[]; chose?: object[] }) {
-  const snap = m.snap as { code: string };
-  write(TABLE, { snap: JSON.stringify(m.snap), room: snap.code } satisfies Kept);
-  parking?.(m.snap);
+  const snap = m.snap as { code: string; created?: number };
+  const gone = given !== null && snap.created === given;
+  if (!gone) write(TABLE, { snap: JSON.stringify(m.snap), room: snap.code } satisfies Kept);
+  if (!gone) parking?.(m.snap);
   let boards = read<{ user: string | null; rec: any }[]>(BOARDS, []);
   // a board's record comes again once its review is complete: the newer one replaces it
   for (const b of m.boards ?? []) {
@@ -429,6 +693,12 @@ export function forwardBoards(fn: (user: string, rec: unknown) => boolean) {
 /** A board played at a table on another phone, for your account: it waits here like the boards played on this one. */
 export function keepBoard(user: string, rec: any) {
   write(BOARDS, [...read<{ user: string | null; rec: any }[]>(BOARDS, []).filter((x) => key(x.rec) !== key(rec)), { user, rec }]);
+}
+
+/** The board report for feedback about `room`, when that table is played on this phone (the server has no copy of
+ * it); null when it's a table on the server. */
+export function localReport(room: unknown, about: object): Promise<Record<string, unknown>> | null {
+  return engine?.started && engine.room === room ? engine.report(about) : null;
 }
 
 /** Whether this phone is playing a table now, so a partner can join it. */
@@ -534,7 +804,10 @@ export async function parkTable(snap: object, seat: string, auth: string): Promi
   });
   if (!res.ok) return {};
   const body = await res.json().catch(() => ({}));
-  if (body.taken || body.closed) write(TABLE, null); // gone to another device, or closed on the Admin page
+  if (body.taken || body.closed) { // gone to another device, or closed on the Admin page
+    write(TABLE, null);
+    given = (snap as { created?: number }).created ?? null;
+  }
   return body;
 }
 
@@ -585,7 +858,7 @@ export async function carryBack(token: string, auth: string | null): Promise<str
   const res = await fetch("/api/rooms/carry", {
     method: "POST",
     headers: { "Content-Type": "application/json", ...(auth ? { Authorization: `Bearer ${auth}` } : {}) },
-    body: JSON.stringify({ snap: JSON.parse(t.snap), token }),
+    body: JSON.stringify({ snap: JSON.parse(t.snap), token, here: true }), // kept here while the server is nearly full
   });
   const body = await res.json().catch(() => ({}));
   if (res.status === 410) {

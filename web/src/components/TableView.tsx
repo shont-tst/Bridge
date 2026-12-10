@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { SEAT_NAME, SUIT_SYMBOL, callLabel, cardLabel, compass, isRed, partnerOf, sameSide, signed } from "../cards";
+import { SEAT_NAME, SUIT_SYMBOL, callLabel, cardLabel, compass, isRed, partnerOf, sameSide, signed, whyText } from "../cards";
 import { loadToken, type Account, type FriendsView } from "../account";
 import { REMEMBERED, reducedMotion, usePrefs } from "../prefs";
 import type { Hint, ReplaySpec, RoomState, Seat, Settings, TableState } from "../types";
@@ -306,12 +306,11 @@ export default function TableView({ state, hint, hintPending, askHint, error, co
               </span>
             )}
             {rp && !puzzle && <span className="offline">replay</span>}
-            {where === "local" ? (
-              <span className="offline">local</span>
-            ) : where === "wifi" ? (
+            {/* a table on this device says nothing: where things run is automatic, and Bots and hints in the menu explains it */}
+            {where === "wifi" ? (
               <span className="offline">on Wi-Fi</span>
             ) : (
-              !connected && <span className="offline">offline</span>
+              where !== "local" && !connected && <span className="offline">offline</span>
             )}
             {state.settings.ai_coach && !coachOff && <span className="coach-note">AI coach</span>}
           </span>
@@ -500,7 +499,7 @@ export default function TableView({ state, hint, hintPending, askHint, error, co
           <p className="muted-on-felt">or send a link:</p>
           <code>{share}</code>
           {navigator.share && (
-            <button onClick={() => navigator.share({ title: APP_NAME, text: "Join my bridge table", url: share })}>
+            <button onClick={() => navigator.share({ title: APP_NAME, text: "Join my bridge table now", url: share })}>
               Share link
             </button>
           )}
@@ -722,7 +721,14 @@ export default function TableView({ state, hint, hintPending, askHint, error, co
   const hintText =
     shownHint &&
     (shownHint.phase === "bidding" ? (
-      <SuitText text={`${callLabel(shownHint.call)}: ${shownHint.text}`} />
+      <>
+        <SuitText text={`${callLabel(shownHint.call)}: ${shownHint.text}`} />
+        {shownHint.why && (
+          <span className="hint-odds">
+            <SuitText text={whyText(shownHint.why, nameOf, me)} />
+          </span>
+        )}
+      </>
     ) : (
       <>
         <SuitText
@@ -752,6 +758,11 @@ export default function TableView({ state, hint, hintPending, askHint, error, co
             />
           </span>
         ) : null}
+        {shownHint.why ? (
+          <span className="hint-odds">
+            <SuitText text={`Why: ${whyText(shownHint.why, nameOf, me)}`} />
+          </span>
+        ) : null}
         {shownHint.firming ? <span className="hint-odds hint-firming">Close call: checking more layouts…</span> : null}
       </>
     ));
@@ -764,7 +775,8 @@ export default function TableView({ state, hint, hintPending, askHint, error, co
   ) : opened?.why ? (
     <BidWhy entry={opened} index={openCall!} room={state.room} board={view.board} onClose={() => setOpenCall(null)} />
   ) : null;
-  const bidNote = queued?.slow ? (
+  // a table on this phone has no connection to wait for: its engine answers once it's free
+  const bidNote = queued?.slow && where !== "local" ? (
     <span className="text sending">
       <SuitText text={`Waiting for connection to send ${queued.card ? cardLabel(queued.card) : callLabel(queued.call ?? "")}…`} />
     </span>

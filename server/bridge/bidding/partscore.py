@@ -114,9 +114,15 @@ def adjust(engine, hand, auction: Auction, dec, score: Score):
         low = cheapest(ctx, strain)
         natural = int(dec.call[0]) <= 3 if strain == "N" else \
             ev.len(strain) + ctx.partner_info.min_len(strain) >= RAISE_FIT
-        if low and low != dec.call and finishes_game(ours, low) and natural and not _slam_room(ev, ctx, strain):
+        if low and low != dec.call and finishes_game(ours, low) and natural:
             m = engine.explain_next(auction, low)
-            if not (m.artificial or m.forcing or m.game_forcing):
+            if m.artificial or m.forcing or m.game_forcing:
+                pass
+            elif _slam_room(ev, ctx, strain):  # the jump stays, to show partner the strength for a slam
+                return Decision(dec.call, dec.rule, dec.meaning, note=_note(
+                    f"{low} would be game with the {ours} part score; {dec.call} shows the extra strength in case "
+                    f"there's a slam."))
+            else:
                 a = auction.copy()
                 a.calls.append(low)
                 return Decision(low, engine.explain_rule(a, len(a.calls) - 1), m,

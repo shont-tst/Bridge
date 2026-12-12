@@ -1,13 +1,16 @@
 // Version and What's new, shown at the bottom of the home screen.
-// VERSION is major.minor: the minor number goes up with every publish. The major number stays at 1 while the app is
-// in early iteration and changes only when the owner says so (then the minor starts again at 1). NEWS: one entry per day,
+// VERSION is major.minor: the minor number goes up with every publish. The major number changes only when the owner
+// says so (then the minor starts again at 0). NEWS: one entry per day,
 // newest first, about the last 5 days, dated by the day it was published in Pacific time. Each entry lists the changes a player would notice in plain words, features
 // first and a bare "Bug fixes." (or "Bug and UI fixes.") last (don't spell out what was fixed or small UI tweaks).
-export const VERSION = "2.99";
+export const VERSION = "3.0";
 
 import { CHEAT_SHEET_HTML } from "./components/CheatSheet";
 
 export const NEWS: [string, string[]][] = [
+  ["December 12, 2026", [
+    "<b>Smarter bidding:</b> takeout doubles over weak twos, and the doubler bids again with a strong hand.",
+  ]],
   ["December 3, 2026", [
     "Bug and UI fixes.",
   ]],

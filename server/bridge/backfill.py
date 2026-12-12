@@ -1,7 +1,8 @@
 """What the review adds for boards saved before it existed, worked out once in the background: the second table
 (game/second.py), and the Why lines, Needs a guess and rules of thumb on costly cards (`fill_reviews`).
 
-After a start, every saved board without a second table gets one, oldest player first, a board at a time at the
+After a start, every saved board without a second table, or with one played before level 10 sat in the partner's seat
+too (no `side`), gets one, oldest player first, a board at a time at the
 solver's lowest urgency with a pause between boards, so tables in play aren't held up. A board done is saved with it
 (`review.second`), so a restart carries on where it stopped, and once every board has one, a config row
 (`second_backfill`) skips the scan. A board that can't be replayed is saved with an empty one, so it isn't tried again.
@@ -25,15 +26,20 @@ from .load import timings
 from .stats import board_facts, rebuild_part_scores
 
 log = logging.getLogger("bridge.backfill")
-DONE = ("config", "cfg", "second_backfill")
+DONE = ("config", "cfg", "second_backfill_side")  # a new name, so boards played with the old yardstick are replayed
 FILLED = ("config", "cfg", "review_fill")
 PAUSE = 2.0  # seconds between boards
 
 
 def needs(rec: dict) -> bool:
     review = rec.get("review")
-    return (isinstance(review, dict) and "second" not in review and "error" not in review and bool(rec.get("hands"))
-            and not rec.get("tutorial") and rec.get("seat") in SEATS)
+    if not (isinstance(review, dict) and "error" not in review and bool(rec.get("hands")) and not rec.get("tutorial")
+            and rec.get("seat") in SEATS):
+        return False
+    if "second" not in review:
+        return True
+    mine = review["second"].get(rec["seat"]) if isinstance(review["second"], dict) else None
+    return isinstance(mine, dict) and bool(mine) and "side" not in mine  # an empty one was tried and couldn't be
 
 
 def replay(rec: dict) -> dict:

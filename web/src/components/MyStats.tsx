@@ -29,7 +29,7 @@ interface Summary {
   hints_per_board: number | null;
   undos_per_board: number | null;
   coach_per_board?: number | null;
-  second_imps?: number | null; // IMPs a board against the same deal played with level 10 in your seat
+  second_imps?: number | null; // IMPs a board against the same deal played with level 10 for your side
   second_boards?: number;
   second_bidding?: number | null; // where those IMPs came from
   second_declaring?: number | null;
@@ -325,7 +325,7 @@ export default function MyStats({ account, onClose, back = "Lobby", onReplay, on
                   </span>
                   <span className={`v ${n.second_imps != null && n.second_imps >= 0 ? "up" : ""}`}>{n.second_imps == null ? "–" : one(n.second_imps)}</span>
                   <span className="d">
-                    IMPs a board against level 10 in your seat
+                    IMPs a board against level 10 for your side
                     <Change now={n.second_imps ?? null} before={b?.second_imps} up />
                   </span>
                 </div>

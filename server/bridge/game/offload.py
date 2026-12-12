@@ -132,8 +132,9 @@ def check_tricks(d, view: BotView, n: int) -> dict[str, list[int]] | None:
 def check_second(out, seat: str) -> dict | None:
     """A second table's result from a device, if it's the right shape. Its scores and IMPs are worked out again on the
     server from the contract and tricks (Room._second_tables), so only the play itself comes from the device."""
-    if not isinstance(out, dict) or out.get("seat") != seat:
-        return None
+    from .second import SIDE
+    if not isinstance(out, dict) or out.get("seat") != seat or out.get("side") != SIDE:
+        return None  # wrong seat, or an app still running an older engine (level 10 only in the player's seat)
     c = out.get("contract")
     if c is not None and not (isinstance(c, dict) and isinstance(c.get("level"), int) and 1 <= c["level"] <= 7
                               and c.get("strain") in ("C", "D", "H", "S", "N") and c.get("declarer") in ("N", "E", "S", "W")):

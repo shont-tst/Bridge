@@ -137,16 +137,16 @@ const contractResult = (c: BoardResult["contract"], tricks: number) => {
   return `${contractLabel(c)} ${over === 0 ? "=" : signed(over)}`;
 };
 
-/** The same deal played again with level 10 in your seat, in IMPs against your result, with its auction and play:
+/** The same deal played again with level 10 for your side, in IMPs against your result, with its auction and play:
  * the body of the review's Second table pull-down, whose line carries the IMPs. */
 function SecondTable({ s, pending }: { s?: Second; pending?: boolean }) {
   const [about, setAbout] = useState(false);
-  if (!s) return pending ? <p className="muted">Playing it again with level 10 in your seat…</p> : null;
+  if (!s) return pending ? <p className="muted">Playing it again with level 10 for your side…</p> : null;
   const imps = s.imps;
   return (
     <div className="second-table">
       <p>
-        Level {s.level} in your seat: <SuitText text={contractResult(s.contract, s.tricks)} />. {signed(s.score)} vs your {signed(s.table_score)}:{" "}
+        Level {s.level} {s.side ? "for your side" : "in your seat"}: <SuitText text={contractResult(s.contract, s.tricks)} />. {signed(s.score)} vs your {signed(s.table_score)}:{" "}
         {/* tap the IMPs for what they are and how they're worked out */}
         <button className={`imps ${imps > 0 ? "plus-ink" : imps < 0 ? "minus-ink" : "muted"}`} onClick={() => setAbout(true)}>
           {signed(imps)} {Math.abs(imps) === 1 ? "IMP" : "IMPs"}

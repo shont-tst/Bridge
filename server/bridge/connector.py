@@ -86,9 +86,9 @@ def redirect_app(uri: str) -> str | None:
 # What each field a tool returns means, where the name alone doesn't say (tests/test_connector_fields.py checks that
 # every field a tool returns is described here or plain from its name). They go at the end of the tool's description,
 # so the AI reads the numbers the way the app means them.
-SECOND_TABLE = ("The second table is the same deal played again, as at a team match, with a level 10 bot in the "
-                "player's seat and the other three seats as at their table (a bot at the table's level stands in for "
-                "any other person). Both results are scored at duplicate and the difference turned into IMPs on the "
+SECOND_TABLE = ("The second table is the same deal played again, as at a team match, with level 10 bots in the "
+                "player's seat and their partner's, and the opponents as at their table (a bot at the table's level "
+                "stands in for an opponent who was a person). Both results are scored at duplicate and the difference turned into IMPs on the "
                 "standard 0-24 scale; plus means the player did better than the level 10 bot.")
 STATS_FIELDS = {
     "days": "the days looked back",
@@ -142,8 +142,8 @@ STATS_FIELDS = {
 BOARD_SECOND_FIELDS = {
     "second_table": "the same deal at the second table (missing until it has been played, a few minutes after the "
                     "board)",
-    "bot_level_in_your_seat": "always 10",
-    "other_bots_level": "the level of the bots in the other seats",
+    "bot_level_in_your_seat": "always 10, and the same in the partner's seat",
+    "other_bots_level": "the level of the opponents' bots",
     "their_auction": "the second table's auction, with what each call meant",
     "their_contract": "the contract the second table reached",
     "their_result": "how many tricks it made",

@@ -101,11 +101,13 @@ export interface BidReview {
     avg?: { points_ns: number; deals: number; helped: number; hurt: number } | null } | null;
 }
 
-/** The same deal played again with a level 10 bot in a person's seat and the table's bots elsewhere (server
+/** The same deal played again with level 10 bots in a person's seat and their partner's and the table's bots as
+ * opponents (server
  * game/second.py), scored against the person's result in IMPs. Scores are for that person's side. */
 export interface SecondTable {
   seat: Seat;
   level: number;
+  side?: number; // level 10 sat in the partner's seat too (all boards once the old ones are replayed)
   auction: AuctionEntry[];
   contract: Contract | null;
   tricks: number;

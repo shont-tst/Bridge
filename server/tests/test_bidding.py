@@ -531,6 +531,26 @@ class TestSweepFindings:
     def test_strong_doubler_bids_again_over_their_raise(self):
         assert bid("AKQ976.Q98.AT.KQ", "1H", "X", "P", "2C", "2H", dealer="E") == "2S"
 
+    def test_doubler_with_19_balanced_bids_3nt_after_a_forced_answer(self):
+        # 2H X P 3C P: a double stopper behind the opener and 19 HCP make game
+        assert bid("A93.AQ53.KQ8.A65", "2H", "X", "P", "3C", "P", dealer="E") == "3N"
+
+    def test_doubler_shows_a_strong_balanced_hand_in_notrump(self):
+        assert bid("AQ3.K93.AQ5.KJ65", "1H", "X", "P", "1S", "P", dealer="E") == "1N"
+        assert bid("AQ3.K93.AK5.KQ65", "1H", "X", "P", "1S", "P", dealer="E") == "2N"
+
+    def test_doubler_raises_partners_major_by_strength(self):
+        assert bid("AJ93.K3.AK52.Q65", "1H", "X", "P", "1S", "P", dealer="E") == "2S"
+        assert bid("AQ93.3.AK52.KQ65", "1H", "X", "P", "1S", "P", dealer="E") == "3S"
+        assert bid("AQ93.3.AK52.AQ65", "1H", "X", "P", "1S", "P", dealer="E") == "4S"
+
+    def test_twelve_with_a_singleton_doubles_a_weak_two(self):
+        assert bid("A96.AT86.4.AT963", "2D", dealer="W") == "X"
+        assert bid("A96.AT86.84.AT96", "2D", dealer="W") == "P"  # a doubleton needs 13
+
+    def test_minimum_doubler_passes_partners_answer(self):
+        assert bid("KJ93.3.AQ52.Q965", "1H", "X", "P", "1S", "P", dealer="E") == "P"
+
     def test_feature_shows_a_maximum_so_it_is_not_passed(self):
         assert bid("A8.KJ93.KT5.A872", "2D", "P", "2N", "P", "3S", "P", dealer="E") == "3N"
 

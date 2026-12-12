@@ -55,8 +55,8 @@ On an iPad, from a demo account (the player and the bots' names are made up).
     later too) or **Unlucky** (a good bet that the cards beat). It also notes a trick the other side gave back.
   - **Bidding:** every call that left the system, marked **Helped** or **Cost** in points, judged over many deals like
     this one, with a note such as "No harm this time" when this deal went the other way.
-  - **Second table:** the same deal played again with the strongest bot in your seat and the other seats as they
-    were, as at a team match. You see its contract, auction and play, and your result against it in IMPs, split into
+  - **Second table:** the same deal played again with the strongest bots in your seat and your partner's and the
+    opponents as they were, as at a team match. You see its contract, auction and play, and your result against it in IMPs, split into
     what came from the bidding and what came from the play.
   - The auction, the play trick by trick, and the tricks with all cards seen.
   - **Play on from here** under each of your cards that cost a trick, and **Play this deal again**, with the real

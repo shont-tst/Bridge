@@ -203,8 +203,9 @@ export function SecondTableInfo({ onClose }: { onClose?: () => void }) {
   return (
     <Info title="How the second table works" onClose={onClose}>
       <p>
-        After each board, the same deal is played again, as at a team match. A level 10 bot takes your seat, and the other
-        three seats are as they were: the bots at your table's strength (a bot stands in for any other person).
+        After each board, the same deal is played again, as at a team match. Level 10 bots take your seat and your
+        partner's, whoever your partner was, and the opponents are as they were: bots at your table's strength (a bot
+        stands in for an opponent who was a person). Partners at the same table share one second table.
       </p>
       <p>
         <strong>IMPs (International Match Points)</strong> are how team matches score it. Both results are scored as at
@@ -224,7 +225,8 @@ export function SecondTableInfo({ onClose }: { onClose?: () => void }) {
         My stats splits the play into declaring (your side declared) and defense.
       </p>
       <p>
-        One board says more about the cards than about you, since the other bots don't always play the same way twice.
+        Your side's result includes your partner's play, so one board says more about the cards and the partnership
+        than about you, and the other bots don't always play the same way twice.
         My stats averages it over your boards.
       </p>
     </Info>
@@ -266,7 +268,7 @@ export function BiddingStatsInfo() {
         every card were seen, so the card play doesn't count. Plus means your auctions reached better contracts.
       </p>
       <p>
-        The bot in your seat bids like every bot: at an intermediate level, by the <CheatSheetLink /> and the table's
+        The bots on your side bid like every bot: at an intermediate level, by the <CheatSheetLink /> and the table's
         conventions. Bot strength changes only the card play. So this compares you with an intermediate bidder, not an
         expert.
       </p>

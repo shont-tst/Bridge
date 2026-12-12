@@ -1,4 +1,4 @@
-"""The second table (game/second.py): the same deal played again with level 10 in a person's seat, in IMPs."""
+"""The second table (game/second.py): the same deal played again with level 10 for a person's side, in IMPs."""
 import asyncio
 import random
 
@@ -20,7 +20,7 @@ def test_the_deal_is_played_again_and_scored_in_imps_for_the_seat():
     mine = Contract(1, "N", "E")  # what happened at the person's table: East made 1NT, against South
     out = second_table(ENGINE, hands, "N", "None", None, "S", {"S"}, 4, None, True, None, mine, 7,
                        random.Random(1))
-    assert out["seat"] == "S" and out["level"] == YARDSTICK
+    assert out["seat"] == "S" and out["level"] == YARDSTICK and out["side"] == 1
     assert out["table_score"] == -90
     assert out["imps"] == imps(out["table_score"] - out["score"])
     assert [a["call"] for a in out["auction"]][-3:] == ["P", "P", "P"] and all("meaning" in a for a in out["auction"])
@@ -74,6 +74,51 @@ def test_the_board_gets_its_second_table_and_is_saved_again(monkeypatch):
         assert len(saved) == 2 and saved[-1]["review"]["second"]["S"] == s  # with the odds, then with this
         assert board_facts(saved[-1])["second_imps"] == s["imps"]
         assert s["bidding_imps"] + s["play_imps"] == s["imps"]
+
+    asyncio.run(go())
+
+
+def test_level_10_sits_in_the_partners_seat_too(monkeypatch):
+    from bridge.game import second as second_mod
+    levels = {}
+    real = second_mod.BotPlayer
+
+    class Spy(real):
+        def __init__(self, engine, level, seed=None):
+            super().__init__(engine, level, seed=seed)
+            levels[len(levels)] = level
+
+    monkeypatch.setattr(second_mod, "BotPlayer", Spy)
+    second_table(ENGINE, deal_random(random.Random(3)), "N", "None", None, "S", {"S"}, 4, None, True, None, None, 0,
+                 random.Random(1))
+    assert dict(zip("NESW", levels.values())) == {"N": YARDSTICK, "E": 4, "S": YARDSTICK, "W": 4}
+
+
+def test_partners_share_one_second_table(monkeypatch):
+    monkeypatch.setattr(room_mod, "BOT_DELAY", 0)
+
+    async def go():
+        room = Room("PART", seed=5)
+        room.join("Ann", user="u1")
+        room.join("Bob", user="u2")
+        room.new_board()
+        t = room.table
+        t.bot_claims = False
+        while t.phase != DONE:
+            if t.is_bot_turn():
+                t.bot_step()
+            elif t.phase == "bidding":
+                s = t.auction.next_to_call
+                t.make_call(s, t.hint(s)["call"])
+            else:
+                t.play_card(t.controller_to_act(), t.play.legal_cards()[0])
+        room.record_result()
+        review = t.result.review
+        people = sorted(set("NESW") - t.bot_seats)
+        assert len(people) == 2 and people[0] in "NS" and people[1] in "NS", people
+        await room._fill_odds(t, review)
+        a, b = (review["second"][s] for s in people)
+        assert {**a, "seat": None} == {**b, "seat": None} and a["seat"] != b["seat"]
 
     asyncio.run(go())
 
@@ -136,3 +181,11 @@ def test_saved_boards_get_their_second_table_once(tmp_path):
     assert s["table_score"] == 90 and s["imps"] == imps(90 - s["score"])
     assert "second" not in saved[2]["review"]
     assert asyncio.run(backfill.run(accounts, pause=0)) == 0  # done once: not scanned again
+
+
+def test_old_second_tables_are_played_again_with_level_10_for_the_whole_side():
+    from bridge import backfill
+    base = {"seat": "S", "hands": {"N": "x"}, "review": {}}
+    assert backfill.needs({**base, "review": {"second": {"S": {"imps": 1}}}})  # level 10 only in the player's seat
+    assert not backfill.needs({**base, "review": {"second": {"S": {"imps": 1, "side": 1}}}})
+    assert not backfill.needs({**base, "review": {"second": {}}})  # tried before and couldn't be played

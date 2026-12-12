@@ -1,8 +1,9 @@
-"""The second table: the same deal played again with the strongest bot in a person's seat, scored against the
-person's own result in IMPs, as at a team match.
+"""The second table: the same deal played again with the strongest bot in a person's seat and their partner's,
+scored against the person's own result in IMPs, as at a team match.
 
-The other three seats stay as they were at the person's table: each bot at the table's strength. A seat another
-person played gets a bot at the table's strength too, since people can't be replayed. Dummy's cards are played as
+The person's whole side is level 10, whether their partner was a bot or another person, so it measures them against
+one fixed yardstick at every table, and partners at the same table get the same second table. The opponents stay at
+the table's strength (a seat another person played gets a bot at that strength, since people can't be replayed). Dummy's cards are played as
 at the table (`Table.controller_of`): when a bot partner declared opposite the person, the person played both hands,
 so here the level 10 bot does. Bots claim as soon as the rest is certain, to save the solver's time; that never
 changes the result.
@@ -28,7 +29,8 @@ from ..core.play import Play
 from ..core.scoring import duplicate_score, imps
 from .table import auction_shown
 
-YARDSTICK = 10  # the bot that sits in the person's seat
+YARDSTICK = 10  # the bots that sit in the person's seat and their partner's
+SIDE = 1  # kept on each second table: level 10 sat in the partner's seat too (before, only in the person's)
 
 
 def side_score(contract: Contract | None, tricks: int, vulnerability: str, seat: str, below: dict | None) -> int:
@@ -53,9 +55,11 @@ def _controller(seat: str, contract: Contract, people: set[str]) -> str:
 def second_table(engine: BiddingEngine, hands: dict[str, Hand], dealer: str, vulnerability: str,
                  score: Score | None, seat: str, people: set[str], level: int, signals: str | None, leads: bool,
                  below: dict | None, contract: Contract | None, tricks: int, rng: random.Random) -> dict:
-    """Play the deal again with a level 10 bot in `seat` and the table's bots (`level`) everywhere else, and score
+    """Play the deal again with level 10 bots in `seat` and its partner and the table's bots (`level`) in the other
+    two seats, and score
     the person's result (`contract` making `tricks`) against it. `people` are the seats people played."""
-    bots = {s: BotPlayer(engine, YARDSTICK if s == seat else level, seed=rng.randrange(2 ** 31)) for s in SEATS}
+    bots = {s: BotPlayer(engine, YARDSTICK if same_side(s, seat) else level, seed=rng.randrange(2 ** 31))
+            for s in SEATS}
     auction = Auction(dealer)
     while not auction.is_complete():
         s = auction.next_to_call
@@ -63,7 +67,7 @@ def second_table(engine: BiddingEngine, hands: dict[str, Hand], dealer: str, vul
     theirs = auction.contract()
     # the auction as the review shows it: each call with what it meant in the system
     shown = auction_shown(engine, dealer, auction.calls)
-    out = {"seat": seat, "level": YARDSTICK, "others": level, "auction": shown,
+    out = {"seat": seat, "level": YARDSTICK, "side": SIDE, "others": level, "auction": shown,
            "contract": theirs.to_dict() if theirs else None, "tricks": 0, "play": []}
     if theirs:
         play = Play.start(theirs.declarer, theirs.strain, hands)

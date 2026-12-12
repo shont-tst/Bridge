@@ -137,8 +137,11 @@ def test_card_odds_from_the_devices_layouts_match_the_servers():
 
 def test_check_second_wants_a_sound_result():
     good = {"seat": "S", "contract": {"level": 4, "strain": "H", "declarer": "N", "doubled": 0}, "tricks": 10,
-            "play": [["E", "SA"]], "auction": []}
+            "play": [["E", "SA"]], "auction": [], "side": 1}
     assert offload.check_second(good, "S") == good
+    old = dict(good)
+    del old["side"]
+    assert offload.check_second(old, "S") is None  # an app on an older engine: the server plays it instead
     assert offload.check_second({**good, "seat": "N"}, "S") is None
     assert offload.check_second({**good, "tricks": 14}, "S") is None
     assert offload.check_second({**good, "play": [["E", "ZZ"]]}, "S") is None
@@ -185,7 +188,9 @@ def test_a_whole_board_hands_the_device_its_odds_and_second_table(monkeypatch):
         assert {"hint", "tricks", "second"} <= jobs
         assert set(t.result.review["second"]) == {"S", "N"}
         assert all(s["imps"] is not None for s in t.result.review["second"].values())
-        starts = [d.at["second"] for d in devs.values()]  # both players' second tables are handed out together
-        assert max(starts) - min(starts) < 0.5
+        # partners share one second table: one device plays it for both
+        assert sum("second" in d.at for d in devs.values()) == 1
+        n, s = t.result.review["second"]["N"], t.result.review["second"]["S"]
+        assert {**n, "seat": "S"} == s
 
     asyncio.run(go())

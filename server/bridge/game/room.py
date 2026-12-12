@@ -1430,7 +1430,7 @@ class Room:
         return sorted(set(SEATS) - t.bot_seats)
 
     async def _second_tables(self, t: Table, review: dict) -> None:
-        """Play the board again with the strongest bot in each person's seat, at the solver's lowest urgency, then
+        """Play the board again with the strongest bots on each person's side, at the solver's lowest urgency, then
         save the board again with it."""
         loop = asyncio.get_running_loop()
         below = (t.result.dd or {}).get("rubber", {}).get("below") if t.result else None
@@ -1460,14 +1460,19 @@ class Room:
                 log.warning("could not play the second table: %s", exc)
                 return None
 
-        # Every person's second table at once: each device plays its own player's while the server plays the rest.
+        # Every side's second table at once: each device plays its own player's while the server plays the rest. Two
+        # partners share one, since level 10 sits in both their seats: it's played once and shown to each.
         seats = self._second_seats(t)
+        played = [s for s in seats if not (partner(s) in seats and seats.index(partner(s)) < seats.index(s))]
         jobs = []
-        for seat in seats:  # seeds drawn up front, in seat order, so the same board gets the same second tables
+        for seat in played:  # seeds drawn up front, in seat order, so the same board gets the same second tables
             device_seed = random.Random(self.rng.random()).randrange(2 ** 31) if self._helper(seat) else 0
             jobs.append(one(seat, device_seed, random.Random(self.rng.random())))
         done = await asyncio.gather(*jobs)
-        out = {seat: res for seat, res in zip(seats, done) if res is not None}
+        out = {seat: res for seat, res in zip(played, done) if res is not None}
+        for seat in seats:
+            if seat not in out and partner(seat) in out:
+                out[seat] = {**out[partner(seat)], "seat": seat}
         if not (t.result and t.result.review is review):  # taken back with Undo meanwhile
             return
         if out:

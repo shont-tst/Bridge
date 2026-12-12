@@ -2,7 +2,7 @@
 after an opponent's overcall (docs: "Competitive bidding")."""
 from __future__ import annotations
 
-from ...core.auction import is_bid
+from ...core.auction import STRAINS, is_bid
 from ...core.cards import SUITS
 from ..context import Ctx
 from ..evaluation import Eval
@@ -97,7 +97,8 @@ def _takeout_ok(ev, ctx, c):
     lvl = _last_level(ctx)
     if ctx.last_bid[1] == "N":
         return False
-    need = 12 if lvl == 1 else 13
+    # 13 over a weak two, but 12 does with a singleton or void in their suit (tested better on random deals)
+    need = 12 if lvl == 1 or ev.len(ctx.last_bid[1]) <= 1 else 13
     strong = ev.hcp >= 17 or (ev.hcp >= 16 and ev.shape[0] >= 6)
     return strong or (ev.hcp >= need and _takeout_shape(ev, ctx))
 
@@ -840,12 +841,72 @@ def _doubler_after_advance_meaning(ctx: Ctx, c: str):
     return shows(f"Strong hand (17+) with 5+ {NAMES[s]}", (17, 37), **{s: 5})
 
 
+def _doubler_rebid(ctx: Ctx) -> bool:
+    """I doubled their opening for takeout, partner answered in a suit without jumping, and they passed: my second
+    call. (A jump, notrump or cue-bid answer is left to the general rules, which bid game when it's there.)"""
+    calls = ctx.since_open
+    if not (ctx.they_opened and len(calls) == 5 and calls[1] == "X" and calls[2] == "P" and calls[4] == "P"):
+        return False
+    o, a = calls[0], calls[3]
+    if not (is_bid(o) and is_bid(a)) or a[1] not in SUITS or a[1] == o[1] or o[1] == "N":
+        return False
+    least = int(o[0]) if STRAINS.index(a[1]) > STRAINS.index(o[1]) else int(o[0]) + 1
+    return int(a[0]) == least
+
+
+def _doubler_rebid_choice(ev: Eval, ctx: Ctx) -> str:
+    p = ctx.since_open[3][1]
+    theirs = their_suits(ctx)
+    if p in "HS" and ev.len(p) >= 4:  # a major fit first: raise one with 17-18, jump with 19-21, game with 22+
+        b = _raise(ctx, p, ev.support_points(p), 19, 22)
+        if b and ev.support_points(p) >= 17:
+            return b
+    nt = cheapest(ctx, "N")
+    if nt and ev.semi_balanced and ev.stoppers(theirs) and ev.hcp >= 18:
+        lvl = int(nt[0])
+        if lvl == 1:
+            return "2N" if ev.hcp >= 20 else "1N"
+        if lvl == 2:
+            return "3N" if ev.hcp >= 20 else "2N"
+        if ev.hcp >= 19:
+            return "3N"
+    if p in "DC" and ev.len(p) >= 4 and ev.support_points(p) >= 17:
+        b = _raise(ctx, p, ev.support_points(p), 19, 99)
+        if b:
+            return b
+    if ev.hcp >= 17 or (ev.hcp >= 16 and ev.shape[0] >= 6):
+        for s in ev.longest_suits():
+            b = cheapest(ctx, s)
+            if s not in theirs and s != p and ev.len(s) >= 5 and b and int(b[0]) <= 3:
+                return b
+    return "P"
+
+
+def _doubler_rebid_meaning(ctx: Ctx, c: str):
+    p = ctx.since_open[3][1]
+    if c == "P":
+        return shows("Nothing extra to show", (11, 37))
+    if c[1] == "N":
+        lvl, least = int(c[0]), level_needed(ctx, "N")
+        rng = (18, 19) if lvl == least and lvl < 3 else (20, 21) if lvl < 3 else (19, 21) if least == 3 else (20, 21)
+        return shows("Strong balanced hand with a stopper in their suit", rng, balanced=True)
+    s, lvl = c[1], int(c[0])
+    if s == p:
+        least = level_needed(ctx, s)
+        rng = (22, 37) if lvl >= GAME_LEVEL[s] else (19, 21) if lvl > least else (17, 18)
+        return shows(f"Strong hand with 4+ {NAMES[s]}", rng, **{s: 4})
+    return shows(f"Strong hand (17+) with 5+ {NAMES[s]}", (17, 37), **{s: 5})
+
+
 RESP_INTERFERENCE = [
     Rule("Doubler acts again", _doubler_again, lambda ctx: ctx.legal,
          lambda ev, ctx, c: c == _doubler_again_choice(ev, ctx), _doubler_again_meaning,
          priority=55),
     Rule("Doubler after partner's answer", _doubler_after_advance, lambda ctx: ctx.legal,
          lambda ev, ctx, c: c == _doubler_after_advance_choice(ev, ctx), _doubler_after_advance_meaning,
+         priority=55),
+    Rule("Doubler's second bid", _doubler_rebid, lambda ctx: ctx.legal,
+         lambda ev, ctx, c: c == _doubler_rebid_choice(ev, ctx), _doubler_rebid_meaning,
          priority=55),
     Rule("Opener's rebid over their bid", _opener_rebid_over_them, lambda ctx: ctx.legal,
          lambda ev, ctx, c: c == _opener_rebid_over_them_choice(ev, ctx), _opener_rebid_over_them_meaning,

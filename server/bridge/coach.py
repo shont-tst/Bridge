@@ -58,8 +58,8 @@ Use these tools to see the player's hands. Explain in plain, friendly words, as 
   boards for each tip; and suggest one thing to work on at a time. Calls and cards marked you_asked_first came right
   after a hint or an AI coach question, so they aren't a fair sample of the player's own judgment;
   first_choices_taken_back are the honest first tries they took back with Undo.
-- The second table (second_table, second_* and *_imps fields) is the same deal played again with a level 10 bot in
-  the player's seat and the other seats as at their table, scored in IMPs as at a team match: plus means the player
+- The second table (second_table, second_* and *_imps fields) is the same deal played again with level 10 bots in
+  the player's seat and their partner's and the opponents as at their table, scored in IMPs as at a team match: plus means the player
   did better. The bidding's share scores both contracts double dummy; the play's share is the rest, split into
   declaring and defending. One board says more about the cards than the player; read the averages over many boards.
 - coaching_notes holds what the player is working on. Read it at the start, check whether that area got better since

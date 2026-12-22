@@ -42,7 +42,7 @@ class TestOpenings:
         ("K2.43.AJ987.KQ54", "1D"),     # longest suit
         ("KQ9873.43.82.J43", "2S"),     # weak two
         ("43.KQJ984.852.43", "2H"),     # weak two
-        ("4.KQJ9843.852.43", "3H"),     # three-level pre-empt
+        ("4.KQJ9843.852.43", "3H"),     # three-level preempt
         ("AKQJ.AKQ4.AK3.32", "2C"),     # 24 HCP → strong 2C
         ("Q32.K54.Q873.J92", "P"),      # 8 HCP
         ("AJ987.KQ986.2.32", "1S"),     # 10 HCP but Rule of 20
@@ -298,7 +298,7 @@ class TestOpenerRebids:
 
 class TestWeakTwos:
     def test_responses(self):
-        assert bid("A32.K54.Q873.J92", "2H", "P") == "3H"          # pre-emptive raise
+        assert bid("A32.K54.Q873.J92", "2H", "P") == "3H"          # preemptive raise
         assert bid("AJ3.K542.Q87.J92", "2H", "P") == "4H"          # four trumps
         assert bid("AK3.A5.KQ873.J92", "2H", "P") == "2N"          # 16, feature ask
 
@@ -645,7 +645,7 @@ class TestHandSweep:
 
     @pytest.mark.parametrize("calls,dealer,hand", [
         (("2H", "P", "2N", "P", "3H"), "E", "5.AJ8543.JT54.QJ"),                         # random seed 166: 9, no feature
-        (("3H", "X", "P", "4C"), "N", "T73.AQ3.Q53.QJ64"),                               # pre-empt set, seed 80020: 11
+        (("3H", "X", "P", "4C"), "N", "T73.AQ3.Q53.QJ64"),                               # preempt set, seed 80020: 11
         (("P", "P", "1D", "1S", "1N", "2S", "P"), "E", "2.AK52.K8743.AK9"),             # random seed 154: 17
         (("1C", "X", "1S", "P", "2N", "P"), "N", "A9765.AK5.KQ74.K"),                    # random seed 257: 19
     ])
@@ -682,3 +682,188 @@ class TestCompetingAfterTheirBid:
     def test_no_double_of_their_game_when_partner_has_shown_nothing(self):
         # 4 quick tricks, but partner passed: on re-dealt layouts this double lost too often
         assert bid("KQ2.AKJ64.A43.54", "1H", "4S", "P", "P") == "P"
+
+    def test_responder_jumps_in_a_long_suit_after_their_overcall(self):
+        # a reported board (#261): 1♥ (3♣) with ten diamonds and 9 HCP passed; 5♦ made 13 tricks
+        assert bid(".J6.AKJT985432.5", "1H", "3C") == "5D"
+        # 7 cards: a jump to the 3 level, read as to play, not the forcing new suit
+        assert bid("Q2.J6.KQJ9853.52", "1H", "1S") == "3D"
+        assert ENGINE.explain(Auction("N", ["1H", "1S", "3D"]), 2).text == "Long diamonds: 7+, to play"
+        # with values for the forcing new suit, the new suit; with a 6-card suit, as before
+        assert bid("A2.K6.KQJ9853.52", "1H", "1S") == "2D"
+        assert bid("2.J6.KQJ985.Q532", "1H", "1S") == "P"
+
+
+class TestGerberTrumpSuit:
+    """Switchable: once a major is agreed, 4♣ asks for aces and 5♣ for kings (4NT is still Blackwood otherwise)."""
+    GT = make_engine({c.id for c in ALL_CONVENTIONS if c.default_on} | {"gerber_trump"})
+
+    def test_off_by_default_blackwood_asks(self):
+        assert bid("AKJ52.A4.AQ7.Q32", "1S", "P", "3S", "P", dealer="S") == "4N"
+
+    def test_asks_with_4c_once_a_major_is_agreed(self):
+        assert bid("AKJ52.A4.AQ7.Q32", "1S", "P", "3S", "P", dealer="S", engine=self.GT) == "4C"
+        m = explain("1S", "P", "3S", "P", "4C", engine=self.GT)
+        assert m.artificial and "aces" in m.text
+
+    def test_minor_agreed_stays_blackwood(self):
+        assert bid("A2.A4.KQ7.AKJ532", "1C", "P", "3C", "P", dealer="S", engine=self.GT) != "4C"
+
+    def test_ace_and_king_answers(self):
+        aces = ("1S", "P", "3S", "P", "4C", "P")
+        assert bid("Q932.K54.Q87.J92", *aces, engine=self.GT) == "4D"
+        assert bid("A932.K54.Q87.J92", *aces, engine=self.GT) == "4H"
+        assert bid("A932.A54.Q87.J92", *aces, engine=self.GT) == "4S"
+        kings = ("1S", "P", "3S", "P", "4C", "P", "4H", "P", "5C", "P")
+        assert bid("A932.854.Q87.J92", *kings, engine=self.GT) == "5D"
+        assert bid("A932.K54.Q87.J92", *kings, engine=self.GT) == "5H"
+        assert explain(*kings, "5H", engine=self.GT).text == "1 king"
+
+    def test_stops_in_five_when_kings_are_missing(self):
+        # all four aces between us, no kings opposite and no extras: 5S, not the slam Blackwood would commit to
+        auction = ("1S", "P", "3S", "P", "4C", "P", "4H", "P", "5C", "P", "5D", "P")
+        assert bid("AQJ52.A4.AQ7.Q32", *auction, dealer="S", engine=self.GT) == "5S"
+
+    def test_signs_off_in_four_with_two_aces_missing(self):
+        auction = ("1H", "P", "3H", "P", "4C", "P", "4D", "P")
+        assert bid("KQ4.AKJ52.KQ7.Q2", *auction, dealer="S", engine=self.GT) == "4H"
+
+    def test_passes_a_four_spade_answer_with_two_aces_missing(self):
+        auction = ("1S", "P", "3S", "P", "4C", "P", "4S", "P")
+        assert bid("KQJ52.KQ4.KQ7.Q2", *auction, dealer="S", engine=self.GT) == "P"
+
+
+class TestForcingBidsAreNotPassed:
+    """Partner's cue bid of the opponents' suit, or a bid that forces to game, is never the final contract."""
+    J2N = make_engine({c.id for c in ALL_CONVENTIONS if c.default_on} | {"jacoby_2nt"})
+    NEG = make_engine({c.id for c in ALL_CONVENTIONS if c.default_on} | {"negative_doubles"})
+    GT = make_engine({c.id for c in ALL_CONVENTIONS if c.default_on} | {"gerber_trump"})
+
+    @pytest.mark.parametrize("hand, calls, expected", [
+        ("AK43.85.AQ84.984", ("3H", "X", "P", "4H", "P"), "4S"),
+        ("A84.AK85.T7652.A", ("3H", "X", "P", "4H", "P"), "5D"),
+        ("Q.AQT83.Q542.A92", ("3C", "X", "P", "4C", "P"), "4H"),
+        ("AK43.85.AQ84.984", ("3H", "X", "P", "4H", "X"), "4S"),
+    ])
+    def test_doubler_answers_a_cue_bid_of_a_preempt(self, hand, calls, expected):
+        assert bid(hand, *calls) == expected
+
+    def test_opener_answers_responders_cue_bid(self):
+        assert bid("KJ3.A5.AQJ64.Q92", "1D", "3C", "4C", "P") == "4D"
+
+    def test_no_cue_bid_at_the_five_level(self):
+        assert bid("A5.AKT.J74.Q9875", "4S", "X", "P") == "5C"
+
+    def test_overcaller_runs_when_the_cue_bid_is_doubled(self):
+        assert bid("97.AQT54.KJ.T964", "1D", "P", "1S", "2H", "2S", "3D", "X") == "3H"
+
+    def test_raise_of_a_suit_they_cue_bid_is_no_cue_bid(self):
+        assert bid("JT8743.T64.AJ.72", "1D", "2S", "3S", "P", "3N", "P", "P", "4S", "X") == "P"
+
+    def test_responder_goes_back_to_the_major_after_jacoby_2nt(self):
+        assert bid("KT42.A9.J53.AT62", "1S", "P", "2N", "P", "3N", "P", engine=self.J2N) == "4S"
+
+    def test_forced_rebid_after_a_negative_double_does_not_promise_six(self):
+        m = explain("1S", "2D", "X", "P", "2S", engine=self.NEG)
+        assert m.length("S")[0] == 5
+        assert explain("1S", "2D", "X", "P", "3S", engine=self.NEG).length("S")[0] == 6
+
+    def test_jump_to_4c_over_an_overcall_is_natural(self):
+        assert not explain("1S", "2D", "4C", engine=self.GT).artificial
+
+
+class TestSlamInvitationOppositeNotrump:
+    NO_GERBER = make_engine({c.id for c in ALL_CONVENTIONS if c.default_on} - {"gerber"})
+
+    @pytest.mark.parametrize("hand, calls, expected", [
+        ("KQ84.A5.KQ73.K92", ("1N", "P", "2C", "P", "2D", "P"), "4N"),   # 17, no fit
+        ("KQ84.A5.KQ73.J92", ("1N", "P", "2C", "P", "2D", "P"), "3N"),   # 15: game
+        ("KQ843.A5.KQ7.K92", ("1N", "P", "2H", "P", "2S", "P"), "4N"),   # exactly 5
+        ("KQ8432.A5.KQ7.K9", ("1N", "P", "2H", "P", "2S", "P"), "6S"),   # 6-card major
+        ("KQ843.A5.K74.T92", ("2N", "P", "3H", "P", "3S", "P"), "4N"),   # 12 opposite 20-21
+    ])
+    def test_responder(self, hand, calls, expected):
+        assert bid(hand, *calls) == expected
+
+    @pytest.mark.parametrize("hand, expected", [
+        ("A92.KQ4.AJ65.K83", "6S"),   # 17, 3 spades
+        ("A92.KQ4.AJ65.Q83", "6S"),   # 16, 3 spades
+        ("A92.KQ4.AJ65.J53", "5S"),   # 15, 3 spades
+        ("A2.KQ94.AJ65.K83", "6N"),   # 17, 2 spades
+        ("A2.KQ94.AJ65.Q83", "P"),    # 16, 2 spades
+    ])
+    def test_opener_answers_after_a_transfer(self, hand, expected):
+        assert bid(hand, "1N", "P", "2H", "P", "2S", "P", "4N", "P") == expected
+
+    def test_opener_answers_after_stayman(self):
+        calls = ("1N", "P", "2C", "P", "2D", "P", "4N", "P")
+        assert bid("A92.KQ4.AJ65.K83", *calls) == "6N"
+        assert bid("A92.KQ4.AJ65.Q83", *calls) == "P"
+
+    def test_4nt_is_an_invitation_not_an_ace_ask(self):
+        assert not explain("1N", "P", "2H", "P", "2S", "P", "4N").artificial
+        assert not explain("1N", "P", "2C", "P", "2S", "P", "4N").artificial
+        m = explain("1N", "P", "2C", "P", "2S", "P", "4N", engine=self.NO_GERBER)
+        assert m.text.startswith("Blackwood")  # no 4♣ to ask with
+
+    def test_after_opener_shows_a_major(self):
+        calls = ("1N", "P", "2C", "P", "2H", "P")
+        assert bid("KQ84.A5.KQ73.K92", *calls) == "4N"  # 17, no heart fit
+        assert bid("KQ84.A5.KQ73.K92", *calls, engine=self.NO_GERBER) == "3N"
+        assert bid("K5.KQ84.AK73.Q92", *calls) == "4C"  # 17 and a fit: asks for aces
+        assert bid("K5.KQ84.AK73.Q92", *calls, engine=self.NO_GERBER) == "4N"
+        assert explain(*calls, "4C").artificial
+
+    def test_ace_ask_after_stayman(self):
+        calls = ("1N", "P", "2C", "P", "2H", "P", "4C", "P")
+        assert bid("A92.AJ73.K65.KJ3", *calls) == "4S"  # two aces
+        assert bid("K5.KQ84.AK73.Q92", *calls, "4S", "P") == "6H"  # one ace missing
+        assert bid("K5.KQ84.AK73.Q92", *calls, "4H", "P") == "P"  # two missing: opener's answer is our trump suit
+        assert bid("A92.AJ73.K65.KJ3", *calls, "4S", "P", "6H", "P") == "P"
+
+    @pytest.mark.parametrize("hand, expected", [
+        ("AQ92.KQ43.A65.K8", "6S"), ("AQ92.KQ43.A65.T8", "5S"), ("A92.KQ43.AJ65.K8", "6N"), ("A92.KQ43.AJ65.Q8", "P"),
+    ])
+    def test_opener_answers_4nt_after_showing_hearts(self, hand, expected):
+        assert bid(hand, "1N", "P", "2C", "P", "2H", "P", "4N", "P") == expected
+
+    def test_responder_passes_openers_answer(self):
+        for last in ("5S", "6S", "6N"):
+            assert bid("KQ843.A5.KQ7.K92", "1N", "P", "2H", "P", "2S", "P", "4N", "P", last, "P") == "P"
+
+    def test_slam_values_without_gerber(self):
+        assert bid("KQ84.A5.KQ73.KQ2", "1N", "P", "2C", "P", "2D", "P", engine=self.NO_GERBER) == "6N"
+        assert bid("KQ843.A5.KQ7.KQ2", "1N", "P", "2H", "P", "2S", "P", engine=self.NO_GERBER) == "6N"
+
+
+class TestRaisesShowPoints:
+    """A raise counts short suits, so its text gives points and the app shows no HCP range beside it."""
+
+    @pytest.mark.parametrize("calls, points", [
+        (("1S", "P", "2S"), (6, 9)), (("1S", "P", "3S"), (10, 12)), (("1S", "2D", "2S"), (6, 9)),
+        (("1D", "1S", "2D", "2S"), (0, 9)), (("1C", "P", "1S", "P", "3S"), (16, 18)),
+    ])
+    def test_raise(self, calls, points):
+        m = explain(*calls)
+        assert m.points == points and "points counting short suits" in m.text
+
+    def test_other_calls_show_hcp(self):
+        assert explain("1N").points is None
+        m = explain("1D", "1S", "2D")  # a minor raise is on HCP
+        assert m.points is None and "6–10 HCP" in m.text
+
+    def test_the_picture_of_the_hand_says_about(self):
+        from bridge.game.table import shown_so_far
+        assert shown_so_far(ENGINE.infer(Auction("N", ["1S", "P", "2S"]), "S")).startswith("about 5–10 HCP")
+        assert shown_so_far(ENGINE.infer(Auction("N", ["1N"]), "N")).startswith("15–17 HCP")
+
+
+def test_ranges_take_an_en_dash_and_shapes_keep_their_hyphens():
+    from bridge.bidding.lessons import LESSONS
+    from bridge.bidding.shows import ranges, readable
+
+    assert readable("Limit raise: 11-12 HCP, 4+ H") == "Limit raise: 11–12 HCP, 4+ hearts"
+    assert ranges("1NT (15-17), 5-3-3-2, a 4-4 fit, 5-4 in the majors, a 7-card suit") == \
+        "1NT (15–17), 5-3-3-2, a 4-4 fit, 5-4 in the majors, a 7-card suit"
+    text = [t for l in LESSONS.values() for t in [*l.explainer, l.description, *(title for title, _ in l.examples)]]
+    assert not [t for t in text if ranges(t) != t]

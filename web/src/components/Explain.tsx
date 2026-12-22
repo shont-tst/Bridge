@@ -101,6 +101,8 @@ export function HintsInfo() {
         The percentage is how often a card makes the contract (or beats it, when you defend) across those 100 layouts.
         Cards listed as "as good" did just as well. When the best cards make (or beat) the contract about equally
         often, the hint goes by one trick more, as the review does, and shows them on a second line ("But for an extra trick").
+        When no card is likely to make (or beat) it, the hint goes by how often a card loses no trick, as the review
+        does ("Loses no trick").
       </p>
       <p>
         <strong>Why:</strong> when a simple reason fits, the hint says it, such as an opponent who has shown out of a
@@ -154,6 +156,11 @@ export function ReviewInfo() {
         </li>
       </ul>
       <p>
+        The review lists only Mistakes and calls that cost, since those are what you can work on, and yours start with
+        what to do next time. A partner who is a person gets a line of their own. Tick “show …” under
+        a list, or turn on Close calls in review under your name at the top right, to see the rest too.
+      </p>
+      <p>
         <strong>Margin of error:</strong> the percentages come from 100 layouts, so each can be off by up to about 10
         points either way (less near 0% or 100%). That's why a card has to be 10 points better before the review calls it
         anything but unlucky. When the card played is within 35 points of the best, the app deals 200 more layouts, which
@@ -173,13 +180,18 @@ export function ReviewInfo() {
         judged on 30 deals like this one: the app deals the other three hands to fit what the caller could see (their
         hand and the bidding so far). On each, it bids the auction out from that point twice, the system bidding every
         seat: once after the call made, once after the system's call. It scores both contracts, and the tag shows the
-        average difference. The line after the tag is this deal alone.
+        average difference. When this deal went the other way, a note after the tag says so.
       </p>
       <p>
         <strong>Both scores assume perfect play</strong> (all cards face up), not what happened at the table. That way
         only the bidding is judged. A contract that made only because a defender slipped still counts as going down, and
         one that went down only from a misplay still counts as making. Card play is judged separately, under Cards that
         cost a trick.
+      </p>
+      <p>
+        <strong>Played out:</strong> for a call that cost, the server later plays both contracts out on 30 deals like
+        this one, with level 10 bots in all four seats, and says how often each made. It does this in its spare time,
+        so the line can show up hours after the board.
       </p>
       <ul>
         <li>
@@ -190,9 +202,12 @@ export function ReviewInfo() {
         </li>
       </ul>
       <p>
+        30 deals bid by bots can't tell a small cost from none, so a call that cost less than 75 points on average is
+        listed only when it also cost on this deal. The rest show when you tick “show …”.
+      </p>
+      <p>
         At rubber, a part score counts toward game. It's an estimate: after either call, the real players might have
-        bid differently. When someone bid again after the call, their bid helped decide the result too, and the
-        review says so.
+        bid differently. When someone bid again after the call, their bid helped decide the result too.
       </p>
     </Info>
   );
@@ -226,7 +241,8 @@ export function SecondTableInfo({ onClose }: { onClose?: () => void }) {
       </p>
       <p>
         Your side's result includes your partner's play, so one board says more about the cards and the partnership
-        than about you, and the other bots don't always play the same way twice.
+        than about you, and the other bots don't always play the same way twice. So when the server has time to spare,
+        it plays the deal 4 more times, and the review and My stats use the average of all 5.
         My stats averages it over your boards.
       </p>
     </Info>
@@ -250,7 +266,7 @@ export function ParInfo() {
       </p>
       <p>
         At rubber, each board is scored the way par is: game and part-score bonuses on the board, with any part score
-        already below the line counting towards game.
+        already below the line counting toward game.
       </p>
       <p>
         Par is a high bar, and one board says more about the cards than about you. My stats averages it over your boards,
@@ -290,12 +306,12 @@ export function DeclaringStatsInfo() {
   return (
     <Info title="How declaring is measured">
       <p>
-        <strong>IMPs:</strong> the play's share of the second table on boards your side declared. When your partner
-        declared, it's their play, since you were dummy.
+        <strong>IMPs:</strong> the play's share of the second table on boards your side declared. When a person
+        partnering you declared, it's their play, since you were dummy.
       </p>
       <p>
         <strong>Level</strong> and <strong>tricks lost per hand</strong> count every card you chose as declarer (dummy's
-        too) against perfect play with every card seen, as in the review, and compare them with the bots.
+        too), including when you played both hands for a bot partner, against perfect play with every card seen, as in the review, and compare them with the bots.
         <strong> Made</strong> counts only contracts that could make with every card seen.
       </p>
       <p>

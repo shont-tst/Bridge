@@ -1,5 +1,6 @@
 import { SEAT_NAME, partnerOf } from "../cards";
 import type { RoomState, Seat } from "../types";
+import Sheet from "./Sheet";
 
 /** Pick a seat at a table that already has people at it, or watch. The player across is your partner. */
 export default function SeatPicker({ state, send, onClose, onLeave }: {
@@ -31,31 +32,23 @@ export default function SeatPicker({ state, send, onClose, onLeave }: {
     );
   };
   return (
-    <div className="sheet-backdrop" onClick={onClose}>
-      <div className="sheet seat-picker" onClick={(e) => e.stopPropagation()}>
-        <h2>Pick your seat</h2>
-        <p className="muted">Partner sits across. Bots fill empty seats.</p>
-        <div className="seat-grid">{(["N", "W", "E", "S"] as Seat[]).map(seat)}</div>
-        {waitsForNext && <p className="muted small">A board is under way. You'll sit down when it ends, and watch until then.</p>}
-        <div className="row">
-          {!state.watching && (
-            <button
-              onClick={() => {
-                send({ type: "watch" });
-                onClose?.();
-              }}
-            >
-              Just watch
-            </button>
-          )}
-          {onClose && (
-            <button className="primary" onClick={onClose}>
-              Cancel
-            </button>
-          )}
-          {!onClose && <button onClick={onLeave}>Leave table</button>}
-        </div>
+    <Sheet title="Pick your seat" onClose={onClose} className="seat-picker">
+      <p className="muted">Partner sits across. Bots fill empty seats.</p>
+      <div className="seat-grid">{(["N", "W", "E", "S"] as Seat[]).map(seat)}</div>
+      {waitsForNext && <p className="muted small">A board is under way. You'll sit down when it ends, and watch until then.</p>}
+      <div className="row">
+        {!state.watching && (
+          <button
+            onClick={() => {
+              send({ type: "watch" });
+              onClose?.();
+            }}
+          >
+            Just watch
+          </button>
+        )}
+        {!onClose && <button onClick={onLeave}>Leave table</button>}
       </div>
-    </div>
+    </Sheet>
   );
 }

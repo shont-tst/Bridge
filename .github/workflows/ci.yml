@@ -17,20 +17,23 @@ jobs:
   server:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
       - run: pip install -r server/requirements-dev.txt
       - run: cd server && python -m pytest -q
       - name: Known security problems in the server's libraries
-        run: pip-audit -r server/requirements.txt  # pip-audit itself is pinned in requirements-dev.txt
+        # pip-audit itself is pinned in requirements-dev.txt. Skipped: a notice for pillow (it comes with endplay's
+        # matplotlib; the app opens no images) that had no fixed version on 2026-12-22. scan.sh still reports it:
+        # remove the exception when the fix is installed.
+        run: pip-audit -r server/requirements.txt --ignore-vuln CVE-2026-137940
 
   web:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
       - run: cd web && npm ci && npm run build

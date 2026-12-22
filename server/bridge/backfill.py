@@ -31,6 +31,15 @@ FILLED = ("config", "cfg", "review_fill")
 PAUSE = 2.0  # seconds between boards
 
 
+def looked_at(check, rec, no):
+    """check(rec), or `no` for a record it can't read: one bad board must never stop the others being done."""
+    try:
+        return check(rec)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("skipped saved boards that can't be read: %s", exc)
+        return no
+
+
 def needs(rec: dict) -> bool:
     review = rec.get("review")
     if not (isinstance(review, dict) and "error" not in review and bool(rec.get("hands")) and not rec.get("tutorial")
@@ -42,8 +51,9 @@ def needs(rec: dict) -> bool:
     return isinstance(mine, dict) and bool(mine) and "side" not in mine  # an empty one was tried and couldn't be
 
 
-def replay(rec: dict) -> dict:
-    """The second table for one saved board, from what the record kept."""
+def replay(rec: dict, run: int = 0) -> dict:
+    """The second table for one saved board, from what the record kept. `run` above 0 plays it again with other
+    random choices for the bots (idle.py)."""
     seat = rec["seat"]
     engine = make_engine(set(rec["conventions"]) if "conventions" in rec else None)
     hands = {s: Hand.from_pbn(h) for s, h in rec["hands"].items()}
@@ -56,7 +66,8 @@ def replay(rec: dict) -> dict:
     return second_table(engine, hands, rec.get("dealer") or "N", vul, score, seat, people | {seat},
                         int(rec.get("difficulty") or 6), rec.get("signals"), rec.get("leads", True), below, contract,
                         int(rec.get("declarer_tricks") or 0),
-                        random.Random(f"{rec.get('finished_at')}-{rec.get('room')}-{rec.get('board')}-{seat}"))
+                        random.Random(f"{rec.get('finished_at')}-{rec.get('room')}-{rec.get('board')}-{seat}"
+                                      + (f"-{run}" if run else "")))
 
 
 async def run(accounts, pause: float = PAUSE) -> int:
@@ -70,9 +81,9 @@ async def run(accounts, pause: float = PAUSE) -> int:
         for user in await asyncio.to_thread(accounts.all_users):
             uid = user["id"]
             records = await asyncio.to_thread(accounts.boards, uid)
-            rebuild_part_scores(records)  # boards saved before 1.93 didn't keep the rubber's part score
+            looked_at(rebuild_part_scores, records, None)  # boards saved before 1.93 didn't keep the rubber's part score
             for rec in reversed(records):  # oldest first
-                if not needs(rec):
+                if not looked_at(needs, rec, False):
                     continue
                 key = rec.pop("key")
                 try:
@@ -142,7 +153,7 @@ async def fill_reviews(accounts, pause: float = PAUSE) -> int:
         for user in await asyncio.to_thread(accounts.all_users):
             uid = user["id"]
             for rec in reversed(await asyncio.to_thread(accounts.boards, uid)):
-                if not needs_fill(rec):
+                if not looked_at(needs_fill, rec, False):
                     continue
                 key = rec.pop("key")
                 try:

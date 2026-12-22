@@ -134,6 +134,7 @@ def judge_card(spec: dict, facts: dict, card: str) -> dict:
         right = card in (p.get("best") or [])
     shown = card if right else best
     return {"kind": "card", "card": card, "right": right, "better": shown, "original": original,
+            "drill": bool(p.get("drill")),  # a new deal (drills.py): the original card is a tempting one, not theirs
             "seat": spec["play"][p["index"]][0], "trick": p["index"] // 4 + 1,
             "pct": {c: pct[c] for c in {card, best, original} if c in pct},
             "tricks": facts.get("tricks"), "goal": facts.get("goal"),

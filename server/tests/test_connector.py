@@ -308,3 +308,67 @@ def test_the_coach_sees_a_bot_table_played_on_the_phone(ai):
     assert r.status_code == 200 and r.json() == {}
     board = call("current_board")["structuredContent"]
     assert board["you"] == "South" and list(board["hands_you_can_see"]) == ["South"]
+
+
+def test_no_tool_gives_out_anything_that_signs_someone_in(ai):
+    """Whatever an AI app asks, it never sees a passkey, a sign-in token, a code for another device, an invite link, a
+    seat's token or another player's codes; and its own key opens nothing in the app but the coach."""
+    client = ai
+    avery, key = sign_up(client, "Avery")
+    h = auth(avery["token"])
+    invite = client.post("/api/me/invite", headers=h).json()["code"]
+    pat, _ = sign_up(client, "Pat", invite=invite)
+    tokens = connect(client, avery["token"])
+    access, uid = tokens["access_token"], avery["user"]["id"]
+    accounts = app_module.accounts
+    device = accounts.make_device_link(accounts.user(uid))
+    invite = client.post("/api/me/invite", headers=h).json()["code"]
+    signing_in = client.post("/api/auth/login/options").json()
+    accounts.add_push(accounts.user(uid), {"endpoint": "https://web.push.apple.com/secret-address",
+                                           "keys": {"auth": "secret-push-key"}})
+
+    code = client.post("/api/rooms", headers=h, json={"settings": {"difficulty": 1}}).json()["code"]
+    with client.websocket_connect(f"/ws/{code}") as ws:
+        ws.send_json({"type": "join", "auth": avery["token"], "solo": True})
+        seat_token = ws.receive_json()["token"]
+        play_out(app_module.rooms.get(code), ws)
+    accounts._facts.clear()
+    board = accounts.boards(uid)[0]["key"]
+    live = app_module.rooms._adopt(app_module.Room("LIVE"))  # and a board in progress, with the player to call
+    _, live_token = live.join("Avery", user=uid)
+    live.update_settings(solo=True, difficulty=1)
+    live.players["S"].last = 9e12
+    live.board_no = 2  # South deals board 3
+    live.new_board()
+
+    said = [client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": m}, headers=auth(access)).text
+            for m in ("initialize", "tools/list", "ping", "resources/list", "prompts/list")]
+    asks = {"last_board_review": {}, "recent_boards": {}, "board_review": {"key": board}, "my_stats": {},
+            "board_reviews": {"keys": [board, "../creds"]}, "current_board": {}, "app_hint": {},
+            "coaching_overview": {}, "mistake_patterns": {}, "bidding_history": {"all_calls": True},
+            "coaching_notes": {"action": "add", "text": "x"}}
+    tools = {t["name"] for t in rpc(client, access, "tools/list")["result"]["tools"]}
+    assert tools == set(asks)  # a new tool has to be asked here too
+    for name, args in asks.items():
+        r = rpc(client, access, "tools/call", {"name": name, "arguments": args})["result"]
+        assert not r["isError"], (name, r)
+        said.append(str(r))
+    everything = "\n".join(said)
+
+    creds = app_module.store.query("creds", "c")
+    assert len(creds) == 2
+    secret = {"signing key": accounts.secret().hex(), "app token": avery["token"], "friend's token": pat["token"],
+              "AI token": access, "AI refresh token": tokens["refresh_token"], "device code": device,
+              "invite": invite, "sign-in": signing_in["challenge_id"],
+              "sign-in challenge": signing_in["options"]["challenge"], "seat": seat_token, "live seat": live_token,
+              "friend code": avery["user"]["friend_code"], "friend's friend code": pat["user"]["friend_code"],
+              "account id": uid, "friend's id": pat["user"]["id"], "push": "secret-"}
+    for i, (cred_id, c) in enumerate(creds):
+        secret |= {f"passkey {i}": cred_id, f"passkey key {i}": c["key"], f"passkey handle {i}": c["handle"]}
+    assert [what for what, value in secret.items() if value in everything] == []
+
+    # the AI app's key isn't a sign-in: it can't make a device code, list anything or act for the player
+    for path in ("/api/me", "/api/me/ai", "/api/me/tables", "/api/admin/players"):
+        assert client.get(path, headers=auth(access)).status_code in (401, 404), path
+    for path in ("/api/me/device-link", "/api/me/invite", "/api/me/sign-out-others"):
+        assert client.post(path, json={}, headers=auth(access)).status_code == 401, path

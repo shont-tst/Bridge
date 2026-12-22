@@ -11,9 +11,11 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import secrets
+import threading
 import time
 from dataclasses import dataclass
 from urllib.parse import urlsplit
@@ -28,12 +30,15 @@ from . import site
 from .stats import board_facts, rebuild_part_scores
 from .store import Store
 
+log = logging.getLogger("bridge.accounts")
 TOKEN_LIFE = 365 * 24 * 3600
 RENEW_AFTER = 7 * 24 * 3600  # hand out a fresh token when the one in use is more than a week old
 CHALLENGE_LIFE = 5 * 60
 MAX_CHALLENGES = 1000  # sign-ins in progress at once, so a flood of them can't fill the memory
 INVITE_LIFE = 30 * 24 * 3600
 DEVICE_LINK_LIFE = 15 * 60
+CONFIRM_LIFE = 5 * 60  # seconds Face ID counts as just given, for what needs it again
+CONFIRM = "Please confirm with Face ID"  # the app asks for Face ID when an answer says this
 CODE_LETTERS = "BCDFGHJKLMNPQRSTVWXZ23456789"  # no vowels (no accidental words), no 0/1 (no O/I mix-ups)
 
 
@@ -43,6 +48,12 @@ class AuthError(ValueError):
 
 def _code(n: int) -> str:
     return "".join(secrets.choice(CODE_LETTERS) for _ in range(n))
+
+
+def same(a: str, b: str) -> bool:
+    """Whether two secrets match, in the same time however much of them does. Takes any text (compare_digest refuses
+    letters outside ASCII, which a garbled token can hold)."""
+    return hmac.compare_digest(str(a).encode("utf-8", "replace"), str(b).encode("utf-8", "replace"))
 
 
 def _norm_code(code: str) -> str:
@@ -84,11 +95,13 @@ class Accounts:
         self.store = store
         self.challenges: dict[str, dict] = {}
         self._secret: bytes | None = None
+        self._gen_lock = threading.Lock()
         self._has_users = False  # once someone has an account it stays so: no need to look again
         # what My stats needs from each saved board (stats.board_facts), per player: worked out once from the boards
         # in storage, then kept up to date as boards are saved or taken back, so My stats doesn't reread every board
         self._facts: dict[str, dict[str, dict]] = {}
         self._admin: str | None = None
+        self.confirmed: dict[str, tuple[float, str]] = {}  # sign-in token -> (until when, the passkey just used)
 
     @property
     def enabled(self) -> bool:
@@ -104,7 +117,7 @@ class Accounts:
             self._secret = bytes.fromhex(cfg["key"])
         return self._secret
 
-    # A token carries the account's "generation": Sign out other phones moves it on, which cancels every token made
+    # A token carries the account's "generation": Sign out other devices moves it on, which cancels every token made
     # before. Tokens from before generations existed have none, which counts as generation 0.
     def make_token(self, user_id: str, now: float | None = None, gen: int = 0) -> str:
         issued = int(now or time.time())
@@ -119,7 +132,7 @@ class Accounts:
             if len(parts) not in (2, 3):
                 return None
             good = hmac.new(self.secret(), ".".join(parts).encode(), hashlib.sha256).hexdigest()[:32]
-            if hmac.compare_digest(sig, good) and time.time() - int(parts[1]) < TOKEN_LIFE:
+            if same(sig, good) and time.time() - int(parts[1]) < TOKEN_LIFE:
                 return parts[0], int(parts[1]), int(parts[2]) if len(parts) == 3 else 0
         except (ValueError, AttributeError):
             pass
@@ -128,7 +141,7 @@ class Accounts:
     def _token_user(self, token: str | None) -> tuple[dict, tuple[str, int, int]] | None:
         found = self.check_token(token) if self.enabled else None
         user = self.user(found[0]) if found else None
-        if not user or user.get("gen", 0) != found[2]:  # signed out by Sign out other phones
+        if not user or self.gen(user) != found[2]:  # signed out by Sign out other devices
             return None
         return user, found
 
@@ -137,11 +150,26 @@ class Accounts:
         return got[0] if got else None
 
     def token_for(self, user: dict) -> str:
-        return self.make_token(user["id"], gen=user.get("gen", 0))
+        return self.make_token(user["id"], gen=self.gen(user))
 
-    def sign_out_others(self, user: dict) -> str:
-        """Cancel every sign-in to this account; the token returned keeps this phone signed in."""
-        user["gen"] = user.get("gen", 0) + 1
+    # The generation is a record of its own: an account is saved whole, so a save that started before Sign out other
+    # phones and finished after it would put the old number back. The number on the account is the one from before 3.17
+    # and is still written, for an older version of the app that reads the same storage.
+    def gen(self, user: dict) -> int:
+        kept = self.store.get("users", "gen", user["id"]) or {}
+        return max(kept.get("gen", 0), user.get("gen", 0))
+
+    def sign_out_others(self, user: dict, endpoint: str | None = None) -> str:
+        """Cancel every sign-in to this account, any code for another device still waiting to be used, and the other
+        devices' notifications (`endpoint`: this phone's own, which stays); the token returned keeps this phone signed
+        in."""
+        for code, inv in self.store.query("invites", "i"):
+            if inv.get("kind") == "device" and inv.get("by") == user["id"]:
+                self.store.delete("invites", "i", code)
+        with self._gen_lock:
+            user["gen"] = self.gen(user) + 1
+            self.store.put("users", "gen", user["id"], {"gen": user["gen"]})
+        user["push"] = [s for s in user.get("push", []) if s.get("endpoint") == endpoint]
         self.save_user(user)
         return self.token_for(user)
 
@@ -202,6 +230,8 @@ class Accounts:
             self.store.delete("boards", user_id, key)
         for pid, _ in self.store.query("puzzles", user_id):  # Your mistakes (puzzles.py)
             self.store.delete("puzzles", user_id, pid)
+        for rk, _ in self.store.query("drills", user_id):  # the weekly note's new deals (drills.py)
+            self.store.delete("drills", user_id, rk)
         for grant, _ in self.store.query("aigrants", user_id):  # AI apps connected to it (connector.py)
             self.store.delete("aigrants", user_id, grant)
         for code, inv in self.store.query("invites", "i"):
@@ -210,6 +240,7 @@ class Accounts:
         if user:
             self.store.delete("codes", "code", _norm_code(user["friend_code"]))
         self.store.delete("users", "u", user_id)
+        self.store.delete("users", "gen", user_id)
         self._facts.pop(user_id, None)
 
     # --- the site's owner ----------------------------------------------------------------
@@ -273,7 +304,8 @@ class Accounts:
         return by
 
     def make_device_link(self, user: dict) -> str:
-        """A short code that lets a new phone add its own passkey to this account (e.g. iPhone to Android)."""
+        """A short code that lets a new phone add its own passkey to this account (e.g. iPhone to Android). A passkey
+        lasts, so the app asks for Face ID first (is_confirmed): a phone left signed in isn't enough."""
         code = _code(6)
         self.store.put("invites", "i", code, {"by": user["id"], "kind": "device",
                                                "expires": time.time() + DEVICE_LINK_LIFE})
@@ -324,7 +356,7 @@ class Accounts:
     def _take_challenge(self, cid: str, kind: str) -> dict:
         ch = self.challenges.pop(str(cid), None)
         if not ch or ch["kind"] != kind or ch["expires"] < time.time():
-            raise AuthError("That took too long. Please try again.")
+            raise AuthError("That took too long. Try again.")
         return ch
 
     def register_options(self, origin: Origin, name: str, invite: str | None) -> dict:
@@ -358,16 +390,20 @@ class Accounts:
         cid = self._challenge("register", opts.challenge, user_handle=user_handle, **target)
         return {"challenge_id": cid, "options": json.loads(options_to_json(opts))}
 
-    def register_verify(self, origin: Origin, cid: str, credential: dict) -> dict:
+    def register_verify(self, origin: Origin, cid: str, credential: dict, device: str = "") -> dict:
+        """Step 2. `device`: what the app calls this device ("iPhone"), for the player's list of passkeys."""
         ch = self._take_challenge(cid, "register")
         try:
             v = verify_registration_response(credential=credential, expected_challenge=ch["challenge"],
                                              expected_rp_id=origin.rp_id, expected_origin=origin.origin)
         except Exception as exc:
-            raise AuthError("Face ID didn't finish setting up. Please try again.") from exc
+            raise AuthError("The passkey didn't finish setting up. Try again.") from exc
         if "user" in ch:  # a new device on an existing account
+            inv = self._invite(ch["device_link"])  # used, run out or cancelled (sign_out_others) since step 1?
             user = self.user(ch["user"])
-            self.store.delete("invites", "i", ch["device_link"])
+            if not user or not inv or inv[1]["kind"] != "device" or inv[1]["by"] != user["id"]:
+                raise AuthError("That code is no longer valid")
+            self.store.delete("invites", "i", inv[0])
         else:
             inv = self._may_sign_up(ch.get("invite"))
             user = self._new_user(ch["name"])
@@ -381,12 +417,67 @@ class Accounts:
         cred_id = bytes_to_base64url(v.credential_id)
         self.store.put("creds", "c", cred_id, {
             "user": user["id"], "handle": bytes_to_base64url(ch["user_handle"]),
-            "key": bytes_to_base64url(v.credential_public_key), "count": v.sign_count, "created": time.time()})
+            "key": bytes_to_base64url(v.credential_public_key), "count": v.sign_count, "created": time.time(),
+            "device": re.sub(r"[^A-Za-z ]", "", str(device))[:20].strip()})
         self.store.put("usercreds", user["id"], cred_id, {"id": cred_id})
         return {"token": self.token_for(user), "user": self.public(user)}
 
     def _creds_of(self, user_id: str) -> list[dict]:
         return [c for _, c in self.store.query("usercreds", user_id)]
+
+    def passkeys(self, user: dict) -> list[dict]:
+        """The passkeys that can sign in to this account, newest first, for the player to look over."""
+        out = []
+        for c in self._creds_of(user["id"]):
+            row = self.store.get("creds", "c", c["id"]) or {}
+            out.append({"id": c["id"], "device": row.get("device") or "", "added": row.get("created") or 0,
+                        "used": row.get("used")})
+        return sorted(out, key=lambda p: -p["added"])
+
+    def remove_passkey(self, user: dict, token: str, cred_id: str, endpoint: str | None = None) -> str:
+        """Take a passkey off the account, and sign out everywhere else, since whoever had it may still be signed in.
+        The one just used for Face ID stays, so there is always a way back in. Returns this phone's new token."""
+        if cred_id not in {c["id"] for c in self._creds_of(user["id"])}:
+            raise AuthError("That passkey has already been removed")
+        if self.confirmed.get(token, (0, ""))[1] == cred_id:
+            raise AuthError("That's the passkey you just used. It stays, so you can still sign in.")
+        self.store.delete("creds", "c", cred_id)
+        self.store.delete("usercreds", user["id"], cred_id)
+        return self.sign_out_others(user, endpoint)
+
+    # --- Face ID again, for what a phone left signed in shouldn't be enough for ---------------------------
+    def confirm_options(self, user: dict, origin: Origin, kind: str = "confirm") -> dict:
+        creds = [PublicKeyCredentialDescriptor(id=base64url_to_bytes(c["id"])) for c in self._creds_of(user["id"])]
+        opts = generate_authentication_options(rp_id=origin.rp_id, allow_credentials=creds,
+                                               user_verification=UserVerificationRequirement.REQUIRED)
+        return {"challenge_id": self._challenge(kind, opts.challenge, user=user["id"]),
+                "options": json.loads(options_to_json(opts))}
+
+    def confirm_verify(self, user: dict, origin: Origin, cid: str, credential: dict, kind: str = "confirm") -> str:
+        """Checks the answer; returns the id of the passkey used."""
+        ch = self._take_challenge(cid, kind)
+        cred_id = str(credential.get("id", ""))
+        stored = self.store.get("creds", "c", cred_id)
+        if ch.get("user") != user["id"] or not stored or stored.get("user") != user["id"]:
+            raise AuthError("That wasn't your passkey")
+        try:
+            v = verify_authentication_response(
+                credential=credential, expected_challenge=ch["challenge"], expected_rp_id=origin.rp_id,
+                expected_origin=origin.origin, credential_public_key=base64url_to_bytes(stored["key"]),
+                credential_current_sign_count=stored["count"], require_user_verification=True)
+        except Exception as exc:
+            raise AuthError("The passkey didn't go through. Try again.") from exc
+        self.store.put("creds", "c", cred_id, {**stored, "count": v.new_sign_count, "used": time.time()})
+        return cred_id
+
+    def confirm(self, token: str, cred_id: str) -> None:
+        """Face ID was just given on the phone holding this token (not on the player's others)."""
+        now = time.time()
+        self.confirmed = {t: c for t, c in self.confirmed.items() if c[0] > now}
+        self.confirmed[token] = (now + CONFIRM_LIFE, cred_id)
+
+    def is_confirmed(self, token: str) -> bool:
+        return self.confirmed.get(token, (0, ""))[0] > time.time()
 
     def login_options(self, origin: Origin) -> dict:
         if not self.enabled:
@@ -409,8 +500,8 @@ class Accounts:
                 expected_origin=origin.origin, credential_public_key=base64url_to_bytes(stored["key"]),
                 credential_current_sign_count=stored["count"])
         except Exception as exc:
-            raise AuthError("Sign-in didn't go through. Please try again.") from exc
-        stored["count"] = v.new_sign_count
+            raise AuthError("Sign-in didn't go through. Try again.") from exc
+        stored["count"], stored["used"] = v.new_sign_count, time.time()
         self.store.put("creds", "c", cred_id, stored)
         user = self.user(stored["user"])
         if not user:
@@ -595,8 +686,17 @@ class Accounts:
         """stats.board_facts for every board this player has finished."""
         if user_id not in self._facts:
             records = self.boards(user_id)
-            rebuild_part_scores(records)  # boards saved before 1.93 didn't keep the rubber's part score
-            self._facts[user_id] = {r["key"]: board_facts(r) for r in records}
+            facts: dict[str, dict] = {}
+            try:
+                rebuild_part_scores(records)  # boards saved before 1.93 didn't keep the rubber's part score
+            except Exception as exc:  # noqa: BLE001  one bad record: the others still count
+                log.warning("could not work out the part scores for %s: %s", user_id, exc)
+            for r in records:
+                try:
+                    facts[r["key"]] = board_facts(r)
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("could not read board %s of %s: %s", r["key"], user_id, exc)
+            self._facts[user_id] = facts
         return list(self._facts[user_id].values())
 
     def boards(self, user_id: str) -> list[dict]:

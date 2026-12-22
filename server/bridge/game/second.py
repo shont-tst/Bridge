@@ -52,6 +52,21 @@ def _controller(seat: str, contract: Contract, people: set[str]) -> str:
     return seat
 
 
+def play_out(hands: dict[str, Hand], auction: Auction, contract: Contract, vulnerability: str, bot_for,
+             signals: str | None, leads: bool) -> tuple[Play, int]:
+    """Play `contract` out with bots, `bot_for(seat)` playing each seat's cards, claiming as soon as the rest is
+    certain. Returns the play and how many tricks were left when it was claimed (0: played to the end)."""
+    play = Play.start(contract.declarer, contract.strain, hands)
+    while not play.is_complete():
+        if can_claim(play):
+            left = 13 - len(play.completed_tricks())
+            play_claim(play)
+            return play, left
+        s = play.next_to_play
+        play.play(bot_for(s).play(view_for(play, auction, contract, vulnerability, s, signals, leads)).card)
+    return play, 0
+
+
 def second_table(engine: BiddingEngine, hands: dict[str, Hand], dealer: str, vulnerability: str,
                  score: Score | None, seat: str, people: set[str], level: int, signals: str | None, leads: bool,
                  below: dict | None, contract: Contract | None, tricks: int, rng: random.Random) -> dict:
@@ -70,18 +85,12 @@ def second_table(engine: BiddingEngine, hands: dict[str, Hand], dealer: str, vul
     out = {"seat": seat, "level": YARDSTICK, "side": SIDE, "others": level, "auction": shown,
            "contract": theirs.to_dict() if theirs else None, "tricks": 0, "play": []}
     if theirs:
-        play = Play.start(theirs.declarer, theirs.strain, hands)
-        while not play.is_complete():
-            if can_claim(play):
-                out["claimed"] = 13 - len(play.completed_tricks())  # the tricks left when it was claimed
-                play_claim(play)
-                break
-            s = play.next_to_play
-            view = view_for(play, auction, theirs, vulnerability, s, signals, leads)
-            # whoever holds the cards at the table plays them: the person's seat plays dummy for a bot partner who
-            # declared, so the level 10 bot does here
-            bot = bots[_controller(s, theirs, people)]
-            play.play(bot.play(view).card)
+        # whoever holds the cards at the table plays them: the person's seat plays dummy for a bot partner who
+        # declared, so the level 10 bot does here
+        play, claimed = play_out(hands, auction, theirs, vulnerability, lambda s: bots[_controller(s, theirs, people)],
+                                 signals, leads)
+        if claimed:
+            out["claimed"] = claimed
         out["tricks"] = play.declarer_tricks()
         out["play"] = [[s, c] for s, c in play.played_cards()]
     out["score"] = side_score(theirs, out["tricks"], vulnerability, seat, below)
@@ -127,3 +136,30 @@ def fill_split(rec: dict) -> dict:
         if isinstance(out, dict) and out and "bidding_imps" not in out:
             add_split(out, contract, rec.get("dd"), rec.get("vulnerability") or "None", below)
     return rec
+
+
+RUNS = 5  # times the second table is played in all, the first at once and the rest in the server's spare time
+
+
+def run_of(out: dict) -> dict:
+    """What a replay keeps when it's one of several (`runs`): its result, IMPs, auction and play."""
+    return {k: out[k] for k in ("contract", "tricks", "score", "imps", "bidding_imps", "play_imps", "auction", "play",
+                                "claimed") if k in out}
+
+
+def average(runs: list[dict]) -> dict:
+    """The IMPs of several replays averaged, rounded to whole IMPs, the play's share being the rest as for one."""
+    n = len(runs)
+    out = {"runs": n, "imps": round(sum(r["imps"] for r in runs) / n)}
+    if all(r.get("bidding_imps") is not None for r in runs):
+        out["bidding_imps"] = round(sum(r["bidding_imps"] for r in runs) / n)
+        out["play_imps"] = out["imps"] - out["bidding_imps"]
+    return out
+
+
+def imps_of(out: dict) -> tuple[int | None, int | None, int | None]:
+    """(IMPs, the bidding's share, the play's) for a board's second table: the average of its replays once there are
+    several, else the one."""
+    a = out.get("average") or out
+    return a.get("imps"), a.get("bidding_imps"), a.get("play_imps")
+

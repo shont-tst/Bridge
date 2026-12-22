@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { SEAT_NAME, SUIT_SYMBOL, callLabel, cardLabel, compass, isRed, partnerOf, sameSide, signed, whyText } from "../cards";
+import { SEAT_NAME, SUIT_SYMBOL, callLabel, hcpLabel, cardLabel, compass, isRed, partnerOf, sameSide, signed, whyText } from "../cards";
 import { loadToken, type Account, type FriendsView } from "../account";
 import { REMEMBERED, reducedMotion, usePrefs } from "../prefs";
 import type { Hint, ReplaySpec, RoomState, Seat, Settings, TableState } from "../types";
@@ -37,6 +37,8 @@ import TrickArea from "./TrickArea";
 const WifiInvite = lazy(() => import("./WifiPair").then((m) => ({ default: m.WifiInvite }))); // its QR reader is large
 import { TutorialTable, callCheck } from "./TutorialTable";
 import { APP_NAME } from "../site";
+import Sheet from "./Sheet";
+import { BulbIcon, MenuIcon } from "./Icons";
 
 interface Props {
   state: RoomState | null;
@@ -148,7 +150,10 @@ export default function TableView({ state, hint, hintPending, askHint, error, co
   const [answerClosed, setAnswerClosed] = useState<string | null>(null); // Your mistakes: the puzzle whose answer was closed
   const [soFar, setSoFar] = useState(false); // Your mistakes: Tricks so far is open
   const [prefs, setPrefs] = usePrefs();
-  const wide = useMedia("(min-width: 820px) and (min-height: 600px)");
+  // the roomier table: a wide window at least 540 high, or a tall one from 640 across (an open folding phone, a small iPad)
+  const wide = useMedia("(min-width: 820px) and (min-height: 540px), (min-width: 640px) and (min-height: 800px)");
+  const narrow = useMedia("(max-width: 819px)"); // tall but not wide: the smaller sizes, so your 13 cards fit across
+  const beside = useMedia("(max-width: 1000px) and (max-height: 719px)"); // wide but low: the bidding box goes beside the table, and dummy lies in one row
   const short = useMedia("(max-height: 900px)");
   // smaller sizes for a wide screen that is low (a laptop window, an iPad on its side with the score strip): from the
   // window's height, then one step more at a time while the table is too short for the names and calls in it
@@ -160,7 +165,7 @@ export default function TableView({ state, hint, hintPending, askHint, error, co
   }, []);
   const under800 = useMedia("(max-height: 799px)");
   const under720 = useMedia("(max-height: 719px)");
-  const byHeight = under720 ? 2 : under800 ? 1 : 0;
+  const byHeight = under720 ? 2 : under800 || narrow ? 1 : 0;
   const tier = Math.max(byHeight, squeeze);
   const low = tier >= 1;
   const lower = tier >= 2;
@@ -212,6 +217,10 @@ export default function TableView({ state, hint, hintPending, askHint, error, co
     window.clearTimeout(holdTimer.current);
     setHolding(false);
   };
+  // a look at the last trick ends with the next card played, so the middle never stays on an old trick while play
+  // goes on under it (#274: it stayed until Hide was tapped, and looked as if the board had stuck)
+  const cardsPlayed = tricksDone * 4 + (t?.trick?.cards.length ?? 0);
+  useEffect(() => setPeekLast(false), [board, cardsPlayed]);
 
   // deal the cards around the table at the start of each board (before the first paint, so the hand never shows first)
   useLayoutEffect(() => {
@@ -259,7 +268,7 @@ export default function TableView({ state, hint, hintPending, askHint, error, co
           </>
         ) : (
           <>
-            <p>{connected ? "Joining…" : "Connecting…"}</p>
+            <p>{error ?? (connected ? "Joining…" : "Connecting…")}</p>
             {unreachable && <p className="small">No internet. This table is on the server, so it picks up when you're back online.</p>}
           </>
         )}
@@ -289,7 +298,7 @@ export default function TableView({ state, hint, hintPending, askHint, error, co
   const header = (
     <header className="topbar">
       <button className="icon menu-btn" onClick={() => setShowSettings(true)} aria-label="Menu">
-        ☰
+        <MenuIcon />
       </button>
       {t && (
         // each part keeps to one line; when the line is too narrow (iPhone SE) the parts wrap, and the dot that would
@@ -298,7 +307,7 @@ export default function TableView({ state, hint, hintPending, askHint, error, co
           <span className="parts">
             {puzzle ? (
               <span>
-                Your mistakes · {puzzle.n} of {puzzle.of}
+                {puzzle.title ?? "Your mistakes"} · {puzzle.n} of {puzzle.of}
               </span>
             ) : (
               <span>
@@ -577,32 +586,24 @@ export default function TableView({ state, hint, hintPending, askHint, error, co
     else send({ type: "call", call: c });
   };
   const offSheet = offCall && (
-    <div className="sheet-backdrop" onClick={() => setOffCall(null)}>
-      <div className="sheet tut-again" role="dialog" onClick={(e) => e.stopPropagation()}>
-        <div className="sheet-top">
-          <h2>Not this time</h2>
-          <button className="close" aria-label="Close" onClick={() => setOffCall(null)}>
-            ✕
-          </button>
-        </div>
-        <p>
-          <SuitText text={offCall.why} />
-        </p>
-        <div className="sheet-actions tut-endbtns">
-          <button
-            onClick={() => {
-              send({ type: "call", call: offCall.call });
-              setOffCall(null);
-            }}
-          >
-            Bid it anyway
-          </button>
-          <button className="primary" onClick={() => setOffCall(null)}>
-            Try again
-          </button>
-        </div>
+    <Sheet title="Not this time" onClose={() => setOffCall(null)} className="tut-again">
+      <p>
+        <SuitText text={offCall.why} />
+      </p>
+      <div className="sheet-actions tut-endbtns">
+        <button
+          onClick={() => {
+            send({ type: "call", call: offCall.call });
+            setOffCall(null);
+          }}
+        >
+          Bid it anyway
+        </button>
+        <button className="primary" onClick={() => setOffCall(null)}>
+          Try again
+        </button>
       </div>
-    </div>
+    </Sheet>
   );
 
   // Each hand's name, with the contract beside declarer. While the cards are played each side's tricks show once:
@@ -651,7 +652,7 @@ export default function TableView({ state, hint, hintPending, askHint, error, co
               hinted={hintedCard}
               w={where === "top" ? Math.round(size.dummy[0] * (dummyFit.scale ?? 1)) : size.sideDummy[0]}
               h={where === "top" ? Math.round(size.dummy[1] * (dummyFit.scale ?? 1)) : size.sideDummy[1]}
-              layout={where !== "top" ? "side" : wide ? "columns" : "row"}
+              layout={where !== "top" ? "side" : wide && !beside ? "columns" : "row"}
             />
             {where === "top" && label(s, where, true)}
           </div>
@@ -754,7 +755,7 @@ export default function TableView({ state, hint, hintPending, askHint, error, co
         {shownHint.extra ? (
           <span className="hint-odds">
             <SuitText
-              text={`But for an extra trick: ${shownHint.extra.odds.map((o) => `${cardLabel(o.card)}\u00a0${o.pct}%`).join(" · ")}`}
+              text={`${shownHint.extra.more === false ? shownHint.extra.label : "But for an extra trick"}: ${shownHint.extra.odds.map((o) => `${cardLabel(o.card)}\u00a0${o.pct}%`).join(" · ")}`}
             />
           </span>
         ) : null}
@@ -786,12 +787,7 @@ export default function TableView({ state, hint, hintPending, askHint, error, co
         <strong>{nameOf(opened.seat)}</strong>: <SuitText text={callLabel(opened.call)} />
         {opened.meaning.alert && <span className="badge">alert</span>}
         {opened.meaning.forcing && <span className="badge">forcing</span>} <SuitText text={opened.meaning.text} />
-        {opened.meaning.hcp && (
-          <span className="muted-on-felt">
-            {" "}
-            · HCP {opened.meaning.hcp[0]}–{opened.meaning.hcp[1]}
-          </span>
-        )}
+        {hcpLabel(opened.meaning) && <span className="muted-on-felt"> · {hcpLabel(opened.meaning)}</span>}
       </span>
       <button className="chip" onClick={() => setOpenCall(null)}>
         OK
@@ -810,7 +806,7 @@ export default function TableView({ state, hint, hintPending, askHint, error, co
   ) : shownHint ? (
     <>
       <span className="text">
-        💡 {hintText} <HintsInfo />
+        <BulbIcon /> {hintText} <HintsInfo />
       </span>
       {claimButton}
       <button className="chip" onClick={() => setHiddenHint(shownHint)}>
@@ -888,10 +884,7 @@ export default function TableView({ state, hint, hintPending, askHint, error, co
       {rubberOver && (
         <RubberOver
           rubber={rubberOver}
-          me={me}
-          watching={watching}
-          onQuit={onQuit ?? onLeave}
-          onLookBack={() => setLookedBack(t.board)}
+          onClose={() => setLookedBack(t.board)}
         />
       )}
       {scoreFirst ? (
@@ -903,7 +896,10 @@ export default function TableView({ state, hint, hintPending, askHint, error, co
           onNext={next}
           canNext={canNext}
           nextLabel={nextLabel}
-          onQuit={onQuit ?? onLeave}
+          others={othersHere}
+          where={where}
+          onLeave={onLeave}
+          onQuit={onQuit}
         />
       ) : showResult ? (
         <ResultPanel
@@ -932,7 +928,7 @@ export default function TableView({ state, hint, hintPending, askHint, error, co
           }
         />
       ) : (
-        <div className={`play-layout ${bidding ? "bidding" : "playing"} ${dealing ? "dealing" : ""}`}>
+        <div className={`play-layout ${bidding ? "bidding" : "playing"} ${wide && beside ? "beside" : ""} ${dealing ? "dealing" : ""}`}>
           <div ref={tblRef} className={`tbl ${view.phase === "playing" && view.dummy ? `dummy-${at[view.dummy]}` : ""}`}>
             {otherSeat(pos.top, "top")}
             {otherSeat(pos.left, "left")}
@@ -1034,7 +1030,7 @@ export default function TableView({ state, hint, hintPending, askHint, error, co
           .map((h) => (
             <span key={h.board}>
               <span className="muted-on-felt">Bd {h.board}</span>{" "}
-              <SuitText text={h.contract ? `${h.contract.level}${SUIT_SYMBOL[h.contract.strain]} ${h.contract.declarer}` : "Passed"} />{" "}
+              <SuitText text={h.contract ? `${h.contract.level}${SUIT_SYMBOL[h.contract.strain]} ${h.contract.declarer}` : "Passed out"} />{" "}
               <b>{signed((me === "N" || me === "S" ? 1 : -1) * h.score_ns)}</b>
             </span>
           ))}
@@ -1060,17 +1056,9 @@ export default function TableView({ state, hint, hintPending, askHint, error, co
         />
       )}
       {soFar && view.played && (
-        <div className="sheet-backdrop" onClick={() => setSoFar(false)}>
-          <div className="sheet" role="dialog" onClick={(e) => e.stopPropagation()}>
-            <div className="sheet-top">
-              <h2>Tricks so far</h2>
-              <button className="close" aria-label="Close" onClick={() => setSoFar(false)}>
-                ✕
-              </button>
-            </div>
-            <PlayView play={view.played} whys={view.card_why ?? {}} dummy={view.dummy} contract={view.contract} room={state.room} board={view.board} />
-          </div>
-        </div>
+        <Sheet title="Tricks so far" onClose={() => setSoFar(false)}>
+          <PlayView play={view.played} whys={view.card_why ?? {}} dummy={view.dummy} contract={view.contract} room={state.room} board={view.board} />
+        </Sheet>
       )}
       {error && <div className="toast">{error}</div>}
     </div>

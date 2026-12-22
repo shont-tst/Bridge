@@ -271,3 +271,16 @@ def test_call_averages_are_worked_out_while_the_hand_is_played(monkeypatch):
     monkeypatch.setattr(bidpath, "average_outcome", lambda *a, **k: (_ for _ in ()).throw(AssertionError("again")))
     bidpath.add_averages(review, engine, hands, "N", played, "None", ready=ready)
     assert review["bidding"][0]["outcome"]["avg"] == ready[(2, "2D")]
+
+
+def test_small_average_cost_counts_only_when_it_cost_this_deal():
+    from bridge.bidpath import costly, verdict
+    no_harm = {"bid_after": [], "avg": {"points_ns": -56}, "actual_dd_ns": 150, "system_dd_ns": 150}
+    assert verdict(no_harm, "S")["slight"] and not costly(no_harm, "S")
+    lost = {**no_harm, "actual_dd_ns": -50}  # went down where the system's call made
+    assert costly(lost, "S") and "slight" not in verdict(lost, "S")
+    big = {**no_harm, "avg": {"points_ns": -200}}
+    assert costly(big, "S")
+    early = {"bid_after": [], "actual_dd_ns": 100, "system_dd_ns": 150}  # before averages: this deal alone
+    assert costly(early, "S")
+    assert not costly({**no_harm, "avg": {"points_ns": 56}}, "S")

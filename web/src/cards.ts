@@ -1,4 +1,4 @@
-import type { Seat } from "./types";
+import type { Meaning, Seat } from "./types";
 
 export const SUIT_SYMBOL: Record<string, string> = { S: "♠", H: "♥", D: "♦", C: "♣", N: "NT" };
 export const SUIT_ORDER = ["S", "H", "D", "C"];
@@ -16,6 +16,11 @@ export function sortCards(cards: string[]): string[] {
   return [...cards].sort(
     (a, b) => SUIT_ORDER.indexOf(a[0]) - SUIT_ORDER.indexOf(b[0]) || RANKS.indexOf(b[1]) - RANKS.indexOf(a[1]),
   );
+}
+
+/** "HCP 15–17" beside a call's meaning. Nothing for a raise: it counts short suits, and its text gives the points. */
+export function hcpLabel(m: Meaning | null | undefined): string {
+  return m?.hcp && !m.points ? `HCP ${m.hcp[0]}–${m.hcp[1]}` : "";
 }
 
 export function callLabel(call: string): string {
@@ -37,6 +42,11 @@ export const SEAT_NAME: Record<Seat, string> = { N: "North", E: "East", S: "Sout
 export function contractLabel(c: { level: number; strain: string; declarer: Seat; doubled: number } | null): string {
   if (!c) return "Passed out";
   return `${c.level}${SUIT_SYMBOL[c.strain]}${c.doubled === 2 ? "XX" : c.doubled === 1 ? "X" : ""} by ${SEAT_NAME[c.declarer]}`;
+}
+
+/** How a contract came out, after its name: "=" just made, "+1" an overtrick, "−2" two down. */
+export function overUnder(tricks: number): string {
+  return tricks === 0 ? "=" : signed(tricks);
 }
 
 /** A score with its sign: +150, −50 (a real minus, as in the review). */

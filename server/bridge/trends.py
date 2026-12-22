@@ -173,7 +173,7 @@ def overview(facts: list[dict], own_only: bool = False) -> dict:
         "off_system_calls_helped_or_hurt": {
             "what": ("Each call that left the system, against the system's call: the auction bid again from there "
                      "by the system for every seat, both contracts scored double dummy on the board's own scoring "
-                     "(at rubber the part score counts towards game). Points are per call, from the player's side (+ "
+                     "(at rubber the part score counts toward game). Points are per call, from the player's side (+ "
                      "means their call did better). The counts cover only calls after which nobody else bid again, "
                      "so the call itself decided the contract; calls where partner or an opponent bid on are in "
                      "other_bids_decided, since their bid may have decided the result. An estimate, not a "

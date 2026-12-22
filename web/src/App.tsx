@@ -13,6 +13,7 @@ import TableView from "./components/TableView";
 import Tutorial from "./components/Tutorial";
 import { SavedBoardPage } from "./components/SavedBoard";
 import type { ReplaySpec } from "./types";
+import Sheet from "./components/Sheet";
 
 export default function App() {
   const account = useAccount();
@@ -70,7 +71,7 @@ export default function App() {
       const res = await fetch(spec ? "/api/rooms" : "/api/puzzles/start", {
         method: "POST",
         headers: { "Content-Type": "application/json", ...(account.token ? { Authorization: `Bearer ${account.token}` } : {}) },
-        body: JSON.stringify(spec ? { replay: spec } : kind?.startsWith("rule:") ? { rule: kind.slice(5) } : kind ? { kind } : {}),
+        body: JSON.stringify(spec ? { replay: spec } : kind === "week" ? { week: true } : kind?.startsWith("rule:") ? { rule: kind.slice(5) } : kind ? { kind } : {}),
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(body.detail || "Can't reach the server");
@@ -403,7 +404,7 @@ export default function App() {
   if (adminOpen && account.user?.admin)
     return (
       <>
-        <Admin account={account} onClose={() => setAdminOpen(false)} back={session ? "Table" : "Lobby"} />
+        <Admin account={account} onClose={() => setAdminOpen(false)} back={session ? "Table" : "Home"} />
         {overlays}
       </>
     );
@@ -411,7 +412,8 @@ export default function App() {
   if (statsOpen && account.user)
     return (
       <>
-        <MyStats account={account} onClose={() => setStatsOpen(false)} back={session ? "Table" : hub ? "Learn & practice" : "Lobby"} onReplay={(spec) => void startReplay(spec)}
+        <MyStats account={account} onClose={() => setStatsOpen(false)} back={session ? "Table" : hub ? "Learn & practice" : "Home"} onReplay={(spec) => void startReplay(spec)}
+          onWeek={() => void startReplay(null, "week")}
           onPractice={session ? undefined : () => {
             setStatsOpen(false);
             setHub(true);
@@ -425,6 +427,7 @@ export default function App() {
       <>
         <Tutorial
           account={account}
+          back={hub ? "Learn & practice" : "Home"}
           onTable={async (step) => {
             // steps 6 and 7 play at a real table: bots at level 2, kept out of My stats
             try {
@@ -514,17 +517,14 @@ export default function App() {
         where={session.local ? "local" : session.wifi ? "wifi" : session.stay ? "invite" : undefined}
       />
       {moved && (
-        <div className="sheet-backdrop moved-backdrop">
-          <div className="sheet moved" role="alert">
-            <h2>Playing on {moved === "another device" ? moved : `your ${moved === deviceName() ? "other " : ""}${moved}`} now</h2>
-            <div className="result-actions">
-              <button onClick={leave}>Lobby</button>
-              <button className="primary" onClick={takeBack}>
-                Continue here
-              </button>
-            </div>
+        <Sheet title={`Playing on ${moved === "another device" ? moved : `your ${moved === deviceName() ? "other " : ""}${moved}`} now`} className="moved" backdrop="moved-backdrop" role="alertdialog">
+          <div className="result-actions">
+            <button onClick={leave}>Home</button>
+            <button className="primary" onClick={takeBack}>
+              Continue here
+            </button>
           </div>
-        </div>
+        </Sheet>
       )}
       {overlays}
     </>

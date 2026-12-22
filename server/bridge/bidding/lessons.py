@@ -19,6 +19,7 @@ from ..core.cards import SEATS, Hand, full_deck, partner
 from .engine import BiddingEngine
 from .evaluation import Eval
 from .rules import Rule
+from .shows import ranges
 
 # A test on (opener's hand, responder's hand) as Evals.
 PairTest = Callable[[Eval, Eval], bool]
@@ -41,6 +42,11 @@ class Lesson:
     description: str = ""
     rules: tuple[str, ...] = ()
     dealer: str = "N"
+
+    def __post_init__(self):
+        self.explainer = [ranges(p) for p in self.explainer]
+        self.description = ranges(self.description)
+        self.examples = [(ranges(title), *rest) for title, *rest in self.examples]
 
     @property
     def conv(self) -> str | None:
@@ -87,7 +93,8 @@ LESSONS: dict[str, Lesson] = {l.id: l for l in [
          "\"completes the transfer\" by bidding the next suit up, so the strong hand becomes "
          "declarer.",
          "Then: with 0-7 pass; with 8-9 raise to three (six cards) or bid 2NT (five cards); with "
-         "10+ bid game in the major (six cards) or 3NT (five cards), and opener chooses.",
+         "10-15 bid game in the major (six cards) or 3NT (five cards), and opener chooses.",
+         "With 16-17, bid six of a six-card major, or 4NT with five cards to invite slam.",
          "Over 2NT the transfers are 3♦ and 3♥."],
         [("Weak hand", ["1N", "P", "2H", "P", "2S", "P", "P", "P"]),
          ("Game choice", ["1N", "P", "2D", "P", "2H", "P", "3N", "P", "P", "P"])],
@@ -111,7 +118,9 @@ LESSONS: dict[str, Lesson] = {l.id: l for l in [
         ["Over 1NT or 2NT, 4♣ asks partner how many aces they hold: 4♦ = 0 or 4, 4♥ = 1, "
          "4♠ = 2, 4NT = 3. 5♣ then asks for kings in the same way.",
          "Use it with slam values (about 33 combined points) when you know you want to play in "
-         "notrump. If two aces are missing, sign off in 4NT."],
+         "notrump. If two aces are missing, sign off in 4NT.",
+         "After Stayman, 4♣ asks for aces when opener shows the major you hold. Without that fit, 4NT with 16-17 "
+         "invites slam in notrump."],
         [("Two aces", ["1N", "P", "4C", "P", "4S", "P", "6N", "P", "P", "P"])],
         opening=("1N", "2N"), quick=lambda o: 15 <= o.hcp <= 21,
         responder=lambda o, r: r.hcp >= 16 and r.balanced,
@@ -123,6 +132,20 @@ LESSONS: dict[str, Lesson] = {l.id: l for l in [
          "all the aces are held.",
          "If two aces are missing, sign off in five of the agreed suit."],
         [("Slam reached", ["1S", "P", "3S", "P", "4N", "P", "5H", "P", "6S", "P", "P", "P"])],
+        opening=("1H", "1S"), quick=lambda o: o.hcp >= 16 and _major(o, 5),
+        student="opener",
+        responder=lambda o, r: r.hcp >= 13 and r.len(_longer_major(o)) >= 4,
+    ),
+    Lesson(
+        "gerber_trump",
+        ["Once you and partner have agreed hearts or spades and slam is in view, 4♣ asks for aces instead of 4NT. "
+         "The answers are the same as Gerber over notrump: 4♦ = 0 or 4, 4♥ = 1, 4♠ = 2, 4NT = 3.",
+         "5♣ then asks for kings: 5♦ = 0 or 4, 5♥ = 1, 5♠ = 2, 5NT = 3. It promises all the aces are held.",
+         "Because the answers stay low, you can still stop in five of your major when kings are missing. After "
+         "Blackwood, the 5NT king ask already commits you to slam.",
+         "With this on, 4♣ is never natural once a major is agreed. With a minor agreed, 4NT stays Blackwood."],
+        [("Stop in five", ["1S", "P", "3S", "P", "4C", "P", "4H", "P", "5C", "P", "5D", "P", "5S", "P", "P", "P"]),
+         ("Slam reached", ["1H", "P", "3H", "P", "4C", "P", "4S", "P", "5C", "P", "5H", "P", "6H", "P", "P", "P"])],
         opening=("1H", "1S"), quick=lambda o: o.hcp >= 16 and _major(o, 5),
         student="opener",
         responder=lambda o, r: r.hcp >= 13 and r.len(_longer_major(o)) >= 4,
@@ -141,10 +164,10 @@ LESSONS: dict[str, Lesson] = {l.id: l for l in [
         "weak_twos",
         ["2♦, 2♥ and 2♠ show a good six-card suit and 5-10 points, with no outside four-card "
          "major. They take bidding space away from the opponents.",
-         "Partner raises to three with three-card support (still pre-emptive), or bids 2NT with "
+         "Partner raises to three with three-card support (still preemptive), or bids 2NT with "
          "15+ to ask for a feature: with a maximum, opener shows an outside ace or king (3NT "
          "with two of the top three trump honors); with a minimum, opener rebids the suit."],
-        [("Pre-emptive raise", ["2H", "P", "3H", "P", "P", "P"]),
+        [("Preemptive raise", ["2H", "P", "3H", "P", "P", "P"]),
          ("Feature ask", ["2S", "P", "2N", "P", "3D", "P", "4S", "P", "P", "P"])],
         opening=("2D", "2H", "2S"), quick=lambda o: o.hcp <= 11 and max(o.shape) == 6,
         student="opener",
@@ -286,8 +309,9 @@ def lesson_title(lesson_id: str) -> str:
 
 def lesson_list() -> list[dict]:
     """Lessons on the base system (those on switchable conventions are listed with the conventions)."""
-    return [{"id": l.id, "title": l.title, "description": l.description}
-            for l in LESSONS.values() if l.conv is None]
+    from .conventions import in_group_order
+    return in_group_order([{"id": l.id, "title": l.title, "description": l.description}
+                           for l in LESSONS.values() if l.conv is None])
 
 
 def practice_deal(engine: BiddingEngine, conv: str, rng: random.Random,

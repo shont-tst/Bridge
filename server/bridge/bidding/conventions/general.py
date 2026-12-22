@@ -67,13 +67,22 @@ def _game_strain(ev: Eval, ctx: Ctx, fit, combined: int) -> str | None:
     return "N" if stop or combined >= 25 else None
 
 
+def _their_suits(ctx: Ctx) -> set[str]:
+    """The suits an opponent bid first. (`ctx.opp_suits` also counts our own suit once they cue bid it.)"""
+    first: dict[str, str] = {}
+    for seat, c in ctx.calls:
+        if is_bid(c):
+            first.setdefault(c[1], seat)
+    return {s for s, seat in first.items() if s in SUITS and seat in (ctx.lho, ctx.rho)}
+
+
 def _forced_bid(ev: Eval, ctx: Ctx, fit) -> str:
     """Some sensible non-pass bid when the auction is forcing."""
     if fit:
         b = cheapest(ctx, fit[0])
         if b:
             return b
-    pb = [c[1] for c in ctx.partner_bids if c[1] in SUITS]
+    pb = [c[1] for c in ctx.partner_bids if c[1] in SUITS and c[1] not in _their_suits(ctx)]
     for s in ev.longest_suits():
         if ev.len(s) >= 5 and s not in ctx.opp_suits and s not in pb:
             b = cheapest(ctx, s)
@@ -90,9 +99,26 @@ def _forced_bid(ev: Eval, ctx: Ctx, fit) -> str:
             return b
     for s in ev.longest_suits():
         b = cheapest(ctx, s)
-        if b:
+        if b and s not in _their_suits(ctx):
             return b
     return "P"
+
+
+def _partner_asks(ctx: Ctx) -> bool:
+    """Partner's bid is the last one and can't be the final contract, however high it is: a forcing cue bid of the
+    opponents' suit (3♥ X P 4♥), or a natural bid that forces to game (3NT after Jacoby 2NT)."""
+    if ctx.last_bidder != ctx.partner:
+        return False
+    m = ctx.engine.explain(ctx.auction, ctx.auction.last_bid_index())
+    return m.game_forcing or (m.artificial and m.forcing)
+
+
+def _answer_high_cue(ev: Eval, ctx: Ctx) -> str:
+    """Partner's cue bid at the 4 level or higher asks me to pick the suit: a 4-card major that can still be bid at
+    the 4 level, else my longest suit."""
+    ours = [s for s in ev.longest_suits() if s not in _their_suits(ctx) and cheapest(ctx, s)]
+    majors = [s for s in ours if s in "HS" and ev.len(s) >= 4 and cheapest(ctx, s)[0] == "4"]
+    return cheapest(ctx, (majors or ours)[0]) if ours else "P"
 
 
 def general_choice(ev: Eval, ctx: Ctx) -> str:
@@ -136,11 +162,14 @@ def general_choice(ev: Eval, ctx: Ctx) -> str:
 
     # --- our auction: place the contract ---
     current = int(last[0]) if last else 0
+    asks = _partner_asks(ctx)
+    if asks and current >= 4 and last[1] in _their_suits(ctx):
+        return cheapest(ctx, fit[0]) if fit and cheapest(ctx, fit[0]) else _answer_high_cue(ev, ctx)
     if ctx.last_bidder == ctx.partner and last == "3N" and lo < 33:
         pull = _pull_3nt(ev, ctx, legal)  # a long major I have bid plays better than notrump (Fable review)
         if pull:
             return pull
-    if ctx.last_bidder == ctx.partner and _is_game(last) and lo < 33:
+    if ctx.last_bidder == ctx.partner and _is_game(last) and not asks and lo < 33:
         return "P"  # partner chose a game: respect it
     strain = _game_strain(ev, ctx, fit, lo)
     game = f"{GAME_LEVEL[strain]}{strain}" if strain else None  # None: nowhere safe for game
@@ -173,7 +202,7 @@ def general_choice(ev: Eval, ctx: Ctx) -> str:
             flat = 1 if ev.shape == [4, 3, 3, 3] and strain != "N" and ev.len(strain) == 4 else 0  # 4-3-3-3 with 4 trumps: no ruffs
             if ev.hcp - flat >= (my_lo + my_hi + 1) / 2 and game in legal:
                 return game
-    if ctx.partner_forcing or (ctx.game_forcing and current < 4 and last not in ("3N",)):
+    if ctx.partner_forcing or asks or (ctx.game_forcing and current < 4 and last not in ("3N",)):
         if ctx.game_forcing and lo >= 23 and game and game in legal and current >= 3:
             return game
         return _forced_bid(ev, ctx, fit)
@@ -194,7 +223,7 @@ def _double_their_game(ev: Eval, ctx: Ctx, lvl: int, strain: str) -> bool:
 
 def _rebid_long_suit(ev: Eval, ctx: Ctx) -> str | None:
     """They bid over us: bid my own long suit again, a 7-card one up to the 4 level or a 6-card one at the 2 level,
-    with 6+ HCP, unless my first bid was a pre-empt (that already said it all). Players who did this beat the bots:
+    with 6+ HCP, unless my first bid was a preempt (that already said it all). Players who did this beat the bots:
     +1,595 IMPs over 30,000 deals."""
     if ev.hcp < 6 or ctx.doubled or ctx.last_bid == "3N":
         return None  # a double of theirs stands, and bidding on over their 3NT lost on re-dealt layouts
@@ -246,7 +275,8 @@ def general_meaning(ctx: Ctx, c: str):
         # (2 opposite a 6-card suit, 4 opposite a 4-card suit). With an artificial bid of partner's, the old 3 / 2.
         pmin = ctx.partner_info.min_len(s)
         if lvl >= GAME_LEVEL[s]:
-            return shows(f"To play in {NAMES[s]} game", **{s: max(2, 8 - pmin) if pmin >= 3 else 2})
+            goal = "grand slam" if lvl == 7 else "slam" if lvl == 6 else "game"
+            return shows(f"To play in {NAMES[s]} {goal}", **{s: max(2, 8 - pmin) if pmin >= 3 else 2})
         need = max(2, 8 - pmin) if pmin >= 3 else 3
         if ctx.partner_forcing and c == cheapest(ctx, s):
             need = min(need, 3)  # may be a forced preference (_forced_bid), not a fit

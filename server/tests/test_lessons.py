@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from bridge.app import app
-from bridge.bidding.conventions import ALL_CONVENTIONS, BY_ID, make_engine, requirements
+from bridge.bidding.conventions import ALL_CONVENTIONS, BY_ID, make_engine, practice_conventions, requirements
 from bridge.bidding.lessons import LESSONS, STUDENT, examples_for, practice_deal, uses_lesson
 from bridge.core.auction import Auction
 from bridge.game.room import Room
@@ -41,11 +41,13 @@ def test_examples_are_legal_and_use_the_convention(conv):
 @pytest.mark.parametrize("conv", sorted(LESSONS))
 def test_practice_deals_bring_up_the_convention(conv):
     rng = random.Random(1)
+    # as at a table practicing it with every convention ticked
+    engine = make_engine(practice_conventions(conv, {c.id for c in ALL_CONVENTIONS})) if LESSONS[conv].conv else ENGINE
     for _ in range(3):
-        hands, dealer = practice_deal(ENGINE, conv, rng)
+        hands, dealer = practice_deal(engine, conv, rng)
         assert len({c for h in hands.values() for c in h.cards}) == 52
         assert all(len(h) == 13 for h in hands.values())
-        assert uses_lesson(ENGINE, hands, dealer, LESSONS[conv])
+        assert uses_lesson(engine, hands, dealer, LESSONS[conv])
         # the human in South is the one who uses the convention
         assert dealer == LESSONS[conv].seats()[0]
 
@@ -108,3 +110,24 @@ def test_requirements_include_needed_conventions():
     assert requirements("minor_transfer") == {"minor_transfer", "jacoby"}
     assert requirements("stayman") == {"stayman"}
     assert set(BY_ID) >= {l.conv for l in LESSONS.values() if l.conv}
+
+
+def test_every_convention_and_lesson_has_a_group():
+    from bridge.bidding.conventions import GROUP_OF, convention_list
+    from bridge.bidding.lessons import lesson_list
+    switchable = [c for c in convention_list() if not c["core"]]
+    assert all(c["group"] for c in switchable + lesson_list())
+    assert {c.id for c in ALL_CONVENTIONS if not c.core} | {l.id for l in LESSONS.values() if l.conv is None} \
+        == set(GROUP_OF)
+    # listed in group order, each group together
+    groups = [c["group"] for c in switchable]
+    assert groups == sorted(groups, key=groups.index)
+
+
+def test_practicing_blackwood_switches_trump_gerber_off():
+    room = Room("PRAC")
+    room.update_settings(conventions=["blackwood", "gerber_trump"])
+    room.update_settings(practice="blackwood")
+    assert "blackwood" in room.settings.conventions and "gerber_trump" not in room.settings.conventions
+    room.update_settings(practice="gerber_trump")
+    assert "gerber_trump" in room.settings.conventions

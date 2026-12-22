@@ -86,9 +86,9 @@ class Play:
         """Play `card` for the seat to move. Returns the trick winner if this card completed a trick."""
         seat = self.next_to_play
         if seat is None:
-            raise ValueError("play is complete")
+            raise ValueError("Play is complete")
         if card not in self.legal_cards(seat):
-            raise ValueError(f"illegal card {card} for {seat}")
+            raise ValueError("That card can't be played now")
         self.hands[seat].remove(card)
         self.current.cards.append((seat, card))
         if self.current.is_complete():

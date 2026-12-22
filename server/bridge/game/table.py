@@ -60,23 +60,35 @@ HINT_SAMPLES = 100  # as many layouts as the review's odds, so the two agree
 CLOSE = 10
 HINT_MORE = 100
 # When the best cards make (or beat) the contract within EXTRA_TIE points of each other, and at least EXTRA_FROM % of the
-# time, the hint ranks those cards by one trick more, as the review does, and shows those odds too.
+# time, the hint ranks those cards by one trick more, as the review does, and shows those odds too. When none of them
+# makes it (or beats it) EXTRA_FROM % of the time, the goal is out of reach, so the hint ranks them by how often they
+# lose no trick, the review's own test (#275: every card beat 3♦ on 1-4% of layouts, and the hint chose a low club on
+# that noise, while ♣A kept every trick the defense could take 92% of the time to the low club's 62%).
 EXTRA_TIE = 5  # about the margin of error near 100% on 200 layouts
 EXTRA_FROM = 50
 
 
-def _extra_trick(view: BotView, choice) -> dict[str, int] | None:
-    """In how many layouts each card takes one trick more than the side's goal, when that's worth looking at: the
-    best two real choices reach the goal about equally often, and usually. None otherwise."""
+def _extra_trick(view: BotView, choice) -> dict | None:
+    """When the goal doesn't settle the hint, what does: {"more": True, "counts": in how many layouts each card takes
+    one trick more than the goal} when the best two real choices reach it about equally often and usually, or
+    {"more": False, "counts": in how many layouts each card takes as many tricks as the best card there} when no card
+    reaches it at least EXTRA_FROM % of the time. None otherwise."""
     if not choice.layouts or not choice.samples:
         return None
     n, need = choice.samples, _need(view)
     pct = sorted({tuple(choice.layouts[c]): 100 * choice.made.get(c, 0) / n for c in choice.layouts}.values(),
                  reverse=True)
-    if len(pct) < 2 or pct[0] - pct[1] > EXTRA_TIE or pct[1] < EXTRA_FROM:
+    if len(pct) < 2 or pct[0] - pct[1] > EXTRA_TIE:
         return None
     tricks = lambda v: v - 1 if v > need else v  # each layout's value is its tricks plus 1 for reaching the goal
-    return {c: sum(tricks(v) >= need + 1 for v in vals) for c, vals in choice.layouts.items()}
+    if pct[1] >= EXTRA_FROM:
+        return {"more": True, "counts": {c: sum(tricks(v) >= need + 1 for v in vals)
+                                         for c, vals in choice.layouts.items()}}
+    if pct[0] >= EXTRA_FROM:  # the goal is a real chance for one of them: it decides
+        return None
+    best = [max(tricks(v) for v in each) for each in zip(*choice.layouts.values())]
+    return {"more": False, "counts": {c: sum(tricks(v) >= b for v, b in zip(vals, best))
+                                      for c, vals in choice.layouts.items()}}
 
 
 def card_hint(view: BotView, engine: BiddingEngine, rng: random.Random | None = None) -> dict:
@@ -85,8 +97,9 @@ def card_hint(view: BotView, engine: BiddingEngine, rng: random.Random | None = 
     then to the strongest bot's own pick. The hint ranks by the same odds it shows, so it never suggests a card
     that shows a lower % than the one beside it (the bot's own score counts making as worth only one trick, so
     it can prefer a card that wins more tricks on average but makes or beats the contract less often).
-    When the best cards make (or beat) it about equally often (`_extra_trick`), they are ranked by one trick more and
-    the hint shows those odds as `extra` too, so it agrees with the review, which judges every trick."""
+    When the best cards make (or beat) it about equally often (`_extra_trick`), they are ranked by one trick more, or,
+    when the goal is out of reach, by how often they lose no trick, and the hint shows those odds
+    as `extra` too, so it agrees with the review, which judges every trick."""
     hint, close = card_hint_first(view, engine, rng)
     return card_hint_more(view, engine, close, rng) if close else hint
 
@@ -129,8 +142,9 @@ def _hint(view: BotView, choice: CardChoice, engine: BiddingEngine | None = None
     n = choice.samples
     pct = lambda c: round(100 * choice.made.get(c, 0) / n)
     key = lambda c: (choice.made.get(c, 0), round(choice.scores[c], 9))
-    extra = _extra_trick(view, choice)
-    if extra:  # making (or beating) is about the same either way: rank those cards by the next trick (#171 board 8)
+    found = _extra_trick(view, choice)
+    extra = found["counts"] if found else None
+    if extra:  # making (or beating) is about the same either way: rank those cards by the next trick (#171, #275)
         near = [c for c in choice.scores if pct(c) >= max(map(pct, choice.scores)) - EXTRA_TIE]
         key = lambda c: (c in near, extra[c] if c in near else 0, choice.made.get(c, 0), round(choice.scores[c], 9))
     best = max(key(c) for c in choice.scores)
@@ -147,7 +161,10 @@ def _hint(view: BotView, choice: CardChoice, engine: BiddingEngine | None = None
         shown = [{"card": o["card"], "pct": round(100 * extra[o["card"]] / n)} for o in odds]
         if shown[0]["pct"] != shown[1]["pct"]:
             declaring = same_side(view.seat, view.declarer)
-            hint["extra"] = {"label": f"{view.contract.level + 7} tricks" if declaring else "Down 2", "odds": shown}
+            if found["more"]:
+                hint["extra"] = {"label": f"{view.contract.level + 7} tricks" if declaring else "Down 2", "odds": shown}
+            else:
+                hint["extra"] = {"label": "Loses no trick", "more": False, "odds": shown}
     hint["goal"] = "make" if same_side(view.seat, view.declarer) else "beat"
     why = _safe(reasons.card_reason, view, choice, card, engine) if isinstance(view, BotView) else None  # tests pass stand-ins
     if why:
@@ -164,7 +181,7 @@ def shown_so_far(inf) -> str:
     parts = []
     lo, hi = inf.hcp
     if (lo, hi) != (0, 37):
-        parts.append(f"{lo}+ HCP" if hi >= 37 else f"{lo}–{hi} HCP")
+        parts.append(("about " if inf.about else "") + (f"{lo}+ HCP" if hi >= 37 else f"{lo}–{hi} HCP"))
     for suit in "SHDC":
         a, b = inf.lengths[suit]
         sym = {"S": "♠", "H": "♥", "D": "♦", "C": "♣"}[suit]
@@ -277,9 +294,9 @@ class Table:
     # --- actions ---------------------------------------------------------------------
     def make_call(self, seat: str, call: str) -> None:
         if self.phase != BIDDING:
-            raise ValueError("the auction is over")
+            raise ValueError("The auction is over")
         if seat != self.auction.next_to_call:
-            raise ValueError(f"it is {self.auction.next_to_call}'s turn to call")
+            raise ValueError(f"It's {SEAT_NAME[self.auction.next_to_call]}'s turn to call")
         self.auction.add(call)
         self.actions.append((seat, "call", call))
         if self.auction.is_complete():
@@ -295,12 +312,12 @@ class Table:
 
     def play_card(self, controller: str, card: str) -> None:
         if self.phase != PLAYING:
-            raise ValueError("not in the play")
+            raise ValueError("No cards can be played now")
         seat = self.play.next_to_play
         if controller != self.controller_of(seat):
-            raise ValueError(f"it is {seat}'s turn to play")
+            raise ValueError(f"It's {SEAT_NAME[seat]}'s turn to play")
         if self.claiming:
-            raise ValueError("the claim is being played out")
+            raise ValueError("The claim is being played out")
         self.play.play(card)
         self.actions.append((controller, "card", card))
         if self.play.is_complete():
@@ -327,7 +344,7 @@ class Table:
         at the table) the cards are played out on the table a card at a time by `bot_step`, so everyone sees them.
         `at_once` overrides that: a restored or undone board replays its claim at once."""
         if self.claiming or not self._certain(controller):
-            raise ValueError("you can claim only when every remaining trick is certain")
+            raise ValueError("You can claim only when every remaining trick is certain")
         if at_once is None:
             at_once = controller not in self.bot_seats and set(SEATS) - self.bot_seats <= {controller}
         seat = self.play.next_to_play
@@ -414,7 +431,7 @@ class Table:
         so it is that person's turn again. Pressed again, it goes further back, to the start of the board."""
         humans = [i for i, (who, _, _) in enumerate(self.actions) if who not in self.bot_seats and i >= self.fixed]
         if not humans:
-            raise ValueError("nothing to undo")
+            raise ValueError("Nothing to undo")
         keep = self.actions[:humans[-1]]
         self.auction = Auction(self.dealer)
         self.play = self.contract = self.result = None
@@ -440,7 +457,7 @@ class Table:
         """The quick part of a hint: a bidding hint outright, or the view a card hint is worked out from.
         The view is a copy, so the slow part (`card_hint`) can run while the board moves on."""
         if controller != self.controller_to_act() or self.claiming:
-            raise ValueError("it isn't your turn")
+            raise ValueError("It isn't your turn")
         seat = self.seat_to_act()
         if self.phase == BIDDING:
             dec = self.engine.choose(self.hands[seat], self.auction, self.score, self.vulnerability)
@@ -666,4 +683,5 @@ class Table:
     @staticmethod
     def _meaning_dict(m) -> dict:
         return {"text": m.text, "alert": m.artificial, "forcing": m.forcing or m.game_forcing,
-                "hcp": list(m.hcp) if m.hcp != (0, 37) else None}
+                "hcp": list(m.hcp) if m.hcp != (0, 37) else None,
+                "points": list(m.points) if m.points else None}

@@ -75,7 +75,7 @@ def test_watchers_cannot_play():
         room.join("Bob")
         room.new_board()
         _, carol = room.join("Carol")
-        with pytest.raises(ValueError, match="take a seat"):
+        with pytest.raises(ValueError, match="Take a seat"):
             await room.handle(None, {"type": "call", "call": "P"}, carol)
 
     asyncio.run(go())
@@ -117,7 +117,7 @@ def test_only_seated_players_change_the_settings():
     room.join("Bob")
     _, dan = room.join("Dan")
     room.watch(dan)
-    with pytest.raises(ValueError, match="take a seat"):
+    with pytest.raises(ValueError, match="Take a seat"):
         asyncio.run(room.handle(None, {"type": "settings", "hints": False}, dan))
     assert room.settings.hints is not False
 

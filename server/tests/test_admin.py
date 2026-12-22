@@ -5,7 +5,7 @@ import time
 import pytest
 
 from bridge import app as app_module
-from bridge.admin import CONFIRM
+from bridge.accounts import CONFIRM
 from bridge.backups import Backups, Folder
 from bridge.game.room import Room
 from bridge.limits import Limiter
@@ -207,14 +207,17 @@ def test_table_limit(client, monkeypatch):
     assert client.post("/api/rooms", headers=auth(pat["token"]), json={}).status_code == 503
     assert client.post("/api/rooms", headers=h, json={}).status_code == 200  # the owner can always start one
     client.post("/api/admin/tables/limit", headers=h, json={"tables": 3})
-    assert client.post("/api/rooms", json={}).status_code == 200
+    assert client.post("/api/rooms", headers=auth(pat["token"]), json={}).status_code == 200
+    r = client.post("/api/rooms", json={})  # guests' tables take up at most half
+    assert r.status_code == 503 and "tables for guests" in r.json()["detail"]
     # one table short of the limit: a bot table from a device that can play it itself stays on that device
     r = client.post("/api/rooms", json={"here": True})
     assert r.status_code == 503 and r.json()["detail"] == "play_here"
     r = client.post("/api/rooms/carry", json={"snap": {}, "token": "t", "here": True})
     assert r.status_code == 503 and r.json()["detail"] == "play_here"
     client.post("/api/admin/tables/limit", headers=h, json={"tables": 4})
-    assert client.post("/api/rooms", json={"here": True}).status_code == 200
+    assert client.post("/api/rooms", headers=auth(pat["token"]), json={"here": True}).status_code == 200
+    assert client.post("/api/rooms", json={"here": True}).json()["detail"] == "play_here"
 
 
 def test_block_an_address(client):

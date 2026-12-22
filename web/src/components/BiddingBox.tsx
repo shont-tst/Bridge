@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { callLabel, isRed } from "../cards";
+import { callLabel, hcpLabel, isRed } from "../cards";
 import Suit from "./Suit";
 import type { Meaning } from "../types";
 import SuitText from "./SuitText";
+import { Triangle } from "./Icons";
 
 const STRAINS = ["N", "S", "H", "D", "C"]; // left to right, so 1♣ sits on the right
 const RANK: Record<string, number> = { C: 0, D: 1, H: 2, S: 3, N: 4 };
@@ -99,7 +100,7 @@ export default function BiddingBox({ legal, meanings, lastBid, hinted, onCall, o
         <div className="bid-grid">{rows.flatMap((l) => STRAINS.map((s) => bidButton(`${l}${s}`)))}</div>
         {moreRows.length > 0 && (
           <button className="more-arrow" aria-expanded={more} aria-label={more ? "Hide higher bids" : "Show higher bids"} onClick={() => setMore(!more)}>
-            {more ? "▲" : "▼"}
+            <Triangle down={!more} />
           </button>
         )}
         {more && <div className="bid-grid more">{moreRows.flatMap((l) => STRAINS.map((s) => bidButton(`${l}${s}`)))}</div>}
@@ -118,7 +119,7 @@ export default function BiddingBox({ legal, meanings, lastBid, hinted, onCall, o
               </strong>
               {meaning?.alert && <span className="badge">alert</span>}
               {meaning?.forcing && <span className="badge">forcing</span>} <SuitText text={meaning?.text ?? ""} />
-              {meaning?.hcp && <span className="muted-on-felt"> · HCP {meaning.hcp[0]}–{meaning.hcp[1]}</span>}
+              {hcpLabel(meaning) && <span className="muted-on-felt"> · {hcpLabel(meaning)}</span>}
             </span>
             {held && (
               <button className="chip" onClick={() => setHeld(null)}>

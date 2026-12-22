@@ -13,7 +13,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from ..bidding.conventions import ALL_CONVENTIONS, BY_ID, make_engine, requirements
+from ..bidding.conventions import ALL_CONVENTIONS, BY_ID, make_engine, practice_conventions
 from ..bidding.lessons import LEADS, LESSONS, SIGNALS, lesson_title, practice_deal, signals_deal
 from ..bots.signals import METHODS
 from ..bidding.partscore import Score
@@ -31,7 +31,7 @@ from ..solver import BOT, HINT, WARM, Job, job as solver_job
 from ..tutorial import bidding_deal
 from .analysis import dd_summary
 from .odds import MAX_CARDS as MAX_ODDS_CARDS, add_odds, layout_tricks, odds_ahead
-from . import offload
+from . import offload, saved
 from .second import add_split, rescore, second_table
 from .replay import RETIRE, at_spot, build as build_replay, card_facts, check as check_replay, judge_call, judge_card
 from .review import asked_marks, bidding_review, board_review, solve_undone, take_back_note, undone_review
@@ -122,7 +122,9 @@ class Settings:
         out = {"board": r["board"], "puzzles": "queue" in r}
         if "queue" in r:
             p = r.get("puzzle") or {}
-            out.update(n=r["pos"] + 1, of=len(r["queue"]), key=p.get("key"), kind=p.get("kind"),
+            # a new deal (drills.py) has no saved board to open
+            out.update(n=r["pos"] + 1, of=len(r["queue"]), key=None if p.get("drill") else p.get("key"),
+                       kind=p.get("kind"), drill=bool(p.get("drill")), title=r.get("title"),
                        trick=p["index"] // 4 + 1 if p.get("kind") == "card" else None,
                        answer=r.get("answer"), playing_on=bool(r.get("playing_on")))
         return out
@@ -247,9 +249,9 @@ class Room:
     def cover(self, seat: str | None, target: str) -> None:
         """Someone still at the table chose to play on: a bot plays `target` until its person is back."""
         if seat is None or seat not in self.players or seat in self.gone():
-            raise ValueError("take a seat to play")
+            raise ValueError("Take a seat to play")
         if target not in self.gone():
-            raise ValueError("they're back")
+            raise ValueError("They're back")
         p = self.players[target]
         p.covered = True
         if self._mid_board():
@@ -289,7 +291,7 @@ class Room:
             self.settings.hints = bool(hints)
         if trick_pause is not None:
             if float(trick_pause) not in TRICK_PAUSES:
-                raise ValueError(f"trick pause must be one of {TRICK_PAUSES}")
+                raise ValueError(f"Trick pause must be one of {TRICK_PAUSES}")
             self.settings.trick_pause = float(trick_pause)
         if undo is not None:
             self.settings.undo = bool(undo)
@@ -297,12 +299,12 @@ class Room:
             self.settings.ai_coach = bool(ai_coach)
         if scoring is not None and scoring != self.settings.scoring:
             if scoring not in ("duplicate", "rubber"):
-                raise ValueError("scoring must be duplicate or rubber")
+                raise ValueError("Scoring must be duplicate or rubber")
             self.settings.scoring = scoring
             self.rubber = Rubber()  # switching starts a fresh rubber at the next board
         if signals is not None:
             if signals not in ("off", *METHODS):
-                raise ValueError("signals must be off, standard or upside")
+                raise ValueError("Signals must be off, standard or upside")
             self.settings.signals = signals
             if signals == "off" and practice is False and self.settings.practice == SIGNALS:
                 self.settings.practice = None  # switching signals off ends their practice
@@ -312,7 +314,7 @@ class Room:
                 self.settings.practice = None  # switching leads off ends their practice
         if practice is not False:
             if practice and practice not in LESSONS and practice not in (SIGNALS, LEADS):
-                raise ValueError(f"no practice deals for {practice!r}")
+                raise ValueError(f"No practice deals for {practice!r}")
             self.settings.practice = practice or None
         if self.settings.practice == SIGNALS:
             if self.settings.signals == "off":  # practicing signals switches them on
@@ -320,7 +322,7 @@ class Room:
         elif self.settings.practice == LEADS:
             self.settings.leads = True  # practicing leads switches them on
         elif self.settings.practice and LESSONS[self.settings.practice].conv:  # practicing a convention switches it on
-            self.settings.conventions |= requirements(self.settings.practice)
+            self.settings.conventions = practice_conventions(self.settings.practice, self.settings.conventions)
         self._rebuild_engine()
         if self.table:
             self.table.engine = self.engine
@@ -414,10 +416,10 @@ class Room:
         """Take `seat` from the bot (or an empty seat). Someone who has already seen this board's hands, by watching
         it or sitting elsewhere, takes the seat at the next board instead."""
         if seat not in SEATS:
-            raise ValueError("no such seat")
+            raise ValueError("No such seat")
         now, p = self.person(token)
         if p is None:
-            raise ValueError("join the table first")
+            raise ValueError("Join the table first")
         if now == seat:
             return
         if not self._free(seat, p):
@@ -426,7 +428,7 @@ class Room:
         t = self.table
         if now is not None:
             if self._mid_board():
-                raise ValueError("change seats when this board ends")
+                raise ValueError("You can change seats when this board ends")
             del self.players[now]
         elif self._mid_board() and (p.watching or p.seen == t.board):
             p.pending, p.watching = seat, True
@@ -636,11 +638,6 @@ class Room:
             (p.user, {**rec, "seat": seat, "with": with_[p.user]}) for seat, p in self.players.items()
             if p.user and seat not in t.bot_seats and p.since <= t.board]
         self.finished.extend(self._to_save)
-        try:
-            with open(data_dir() / "history.jsonl", "a") as f:
-                f.write(json.dumps(rec) + "\n")
-        except OSError:
-            pass
 
     def totals(self) -> dict:
         ns = sum(r["score_ns"] for r in self.history)
@@ -755,7 +752,7 @@ class Room:
                     self.new_board()
                 await self._deal_if_ready()
             elif seat is None and kind != "ping":  # someone watching can't change the table's settings
-                raise ValueError("take a seat to play")
+                raise ValueError("Take a seat to play")
             elif kind in ("call", "play") and not self._fresh(seat, msg):
                 return  # sent again after a dropped connection, and already made: nothing to do
             elif kind in ("call", "play") and self._puzzle_open():
@@ -764,13 +761,13 @@ class Room:
             elif kind == "puzzle_retry":  # after a wrong answer: the same spot again, for practice (not saved)
                 r = self._require_replay()
                 if not (r.get("answer") and not r["answer"].get("right") and "queue" in r) or r.get("playing_on"):
-                    raise ValueError("there's nothing to try again")
+                    raise ValueError("There's nothing to try again")
                 r["answer"], r["retry"] = None, True
             elif kind == "puzzle_remove":  # after a wrong answer: "Don't show this again" (they disagree it was a mistake)
                 r = self._require_replay()
                 a = r.get("answer")
                 if not (a and not a.get("right") and "queue" in r) or r.get("playing_on"):
-                    raise ValueError("only after a wrong answer")
+                    raise ValueError("You can do that only after a wrong answer")
                 if not r.get("removed"):
                     a["removed"] = r["removed"] = True
                     if r.get("user"):
@@ -793,7 +790,7 @@ class Room:
                 self._made(seat, msg)
             elif kind == "claim":
                 if self._puzzle_open():
-                    raise ValueError("Answer first: pick your card.")
+                    raise ValueError("Answer first: pick your card")
                 await asyncio.get_running_loop().run_in_executor(None, self._require_table().claim, seat)
             elif kind == "bot_for":  # someone left: play on with a bot in their seat
                 self.cover(seat, str(msg.get("seat", "")))
@@ -806,9 +803,9 @@ class Room:
                 # playing as partner agrees (Skip hand from both, or Skip hand on the partner's ask)
                 ask = self.skip_partner(seat)
                 if ask is False:
-                    raise ValueError("skipping a hand is only when your partner is the only other person playing")
+                    raise ValueError("You can skip a hand only when your partner is the only other person playing")
                 if not self.table or self.table.phase == DONE:
-                    raise ValueError("no hand in progress to skip")
+                    raise ValueError("No hand in progress to skip")
                 self.skip_no = None
                 if ask is None or self._skip_asked() == ask:
                     await asyncio.get_running_loop().run_in_executor(None, self.new_board)
@@ -827,9 +824,9 @@ class Room:
                     self.skip_ask, self.skip_no = None, asker
             elif kind == "next_board":
                 if self.table and self.table.phase != DONE:
-                    raise ValueError("finish this board first")
+                    raise ValueError("Finish this board first")
                 if not self.can_start():
-                    raise ValueError("waiting for your partner to join")
+                    raise ValueError("Waiting for your partner to join")
                 self.ready.add(seat)  # everyone at the table gets to finish looking at this board first
                 await self._deal_if_ready()
             elif kind == "settings":
@@ -850,7 +847,7 @@ class Room:
             elif kind == "ping":
                 return
             else:
-                raise ValueError(f"unknown message type {kind!r}")
+                raise ValueError(f"Unknown message type {kind!r}")
             if self.table and self.table.phase == DONE:
                 await asyncio.get_running_loop().run_in_executor(None, at, HINT, self.record_result)
         await self.broadcast()
@@ -863,9 +860,9 @@ class Room:
         """Take back the last call or card a person made on this board (and the bots' after it).
         Undoing from the finished board also takes its score back out."""
         if not self.settings.undo:
-            raise ValueError("undo is switched off for this table")
+            raise ValueError("Undo is switched off for this table")
         if self._both_sides():
-            raise ValueError("undo is off when people play on both sides")
+            raise ValueError("Undo is off when people play on both sides")
         t = self._require_table()
         was_done = t.phase == DONE
         taken = take_back_note(t, self.asked)
@@ -899,9 +896,9 @@ class Room:
         `later` (marked `firmer`) when it's in, unless the decision is made first. Without `later` the answer waits
         for the firmer one."""
         if not self.settings.hints:
-            raise ValueError("hints are switched off for this table")
+            raise ValueError("Hints are switched off for this table")
         if self._puzzle_open():
-            raise ValueError("Hints come after you answer.")
+            raise ValueError("Hints come after you answer")
         self._count(seat, "hints")
         async with self.lock:
             t = self._require_table()
@@ -933,7 +930,7 @@ class Room:
             raise ValueError("AI coaching during play is off at this table")
         t = self._require_table()
         if t.phase == DONE:
-            raise ValueError("no board in progress")
+            raise ValueError("No board in progress")
         if t.controller_to_act() == seat:
             self._count(seat, "coach")
         return self.state_for(seat, self.players.get(seat))
@@ -1102,7 +1099,7 @@ class Room:
             return t, [list(x) for x in t.play.played_cards()] if t.play else []
         rec = next((r for r in reversed(self.history) if r["board"] == board), None)
         if rec is None:
-            raise ValueError("that board is no longer at this table")
+            raise ValueError("That board is no longer at this table")
         t = Table(self.engine, board, set(rec.get("bots") or []), self.bot,
                   hands={s: Hand.from_pbn(h) for s, h in rec["hands"].items()},
                   dealer=rec["dealer"], vulnerability=rec["vulnerability"])
@@ -1130,7 +1127,7 @@ class Room:
         if not r:
             return {}
         review = r.get("review") or {}
-        cards = [{k: c.get(k) for k in ("trick", "seat", "by", "card", "lost", "best", "odds", "back")}
+        cards = [{k: c.get(k) for k in ("trick", "seat", "by", "card", "lost", "best", "odds", "back", "later_back")}
                  for c in ((review.get("play") or {}).get("cards") or []) if c.get("lost")]
         calls = [{k: c.get(k) for k in ("index", "seat", "call", "system_call", "minor")} for c in review.get("bidding") or []]
         return {"result": {"contract": r.get("contract"), "declarer_tricks": r.get("declarer_tricks"),
@@ -1142,7 +1139,7 @@ class Room:
         rep = self.board_report(board)
         who = next((s for s, c in rep["play"] if c == card), None)
         if who is None:
-            raise ValueError("that card hasn't been played")
+            raise ValueError("That card hasn't been played")
         t = self.table if self.table and self.table.board == board else None
         return {**rep, "card": card, "seat": who, "how": t.card_why.get(card) if t else None}
 
@@ -1150,7 +1147,7 @@ class Room:
         """A board report about one call a player thinks was wrong: also the call and the rule behind it."""
         t = self._board_for_report(board)[0]
         if not 0 <= index < len(t.auction.calls):
-            raise ValueError("no such call")
+            raise ValueError("No such call")
         seat = Auction(t.dealer, t.auction.calls[:index]).next_to_call
         why = t._work_out_why(index, True)
         return {**self.board_report(board), "index": index, "seat": seat, "call": t.auction.calls[index],
@@ -1179,14 +1176,16 @@ class Room:
 
     def _require_table(self) -> Table:
         if not self.table:
-            raise ValueError("no board in progress")
+            raise ValueError("No board in progress")
         return self.table
 
     # --- deals played again, and Your mistakes (game/replay.py) ----------------------------------------------------
-    def start_replay(self, spec: dict, queue: list[str] | None = None, pos: int = 0, user: str | None = None) -> None:
+    def start_replay(self, spec: dict, queue: list[str] | None = None, pos: int = 0, user: str | None = None,
+                     title: str | None = None) -> None:
         """Play a deal again with bots in the other seats, from the spec's starting point, at the table's settings
         then (its conventions, the bots' level, signals and leads; the part scores bid as they were). `queue` makes it
-        Your mistakes: the puzzle ids in order, this one at `pos`, all `user`'s. Raises ValueError for a bad spec."""
+        Your mistakes: the puzzle ids in order, this one at `pos`, all `user`'s, under `title` at the top of the table
+        when it isn't Your mistakes (the weekly note's practice, weekly.py). Raises ValueError for a bad spec."""
         spec = check_replay(spec)
         conv = spec.get("conventions")
         level = spec.get("difficulty")
@@ -1198,7 +1197,13 @@ class Room:
         self.settings.tutorial = None
         replay = {**spec, "answer": None, "playing_on": False}
         if queue is not None:
-            replay.update(queue=list(queue), pos=pos, user=user)
+            replay.update(queue=list(queue), pos=pos, user=user, title=title)
+            # the next puzzle may be from another seat (a new deal's is in the seat of whoever broke the rule there):
+            # the player moves to it
+            if len(self.players) == 1 and spec["seat"] not in self.players:
+                (now, p), = self.players.items()
+                del self.players[now]
+                self.players[spec["seat"]] = p
         build_replay(replay, self.engine, self.bot_seats(), self.bot, random.Random(0), None, True)  # it can be played
         self.settings.replay = replay
         self._puzzle_facts = None
@@ -1207,7 +1212,7 @@ class Room:
 
     def _require_replay(self) -> dict:
         if not self.settings.replay:
-            raise ValueError("this table isn't playing a deal again")
+            raise ValueError("This table isn't playing a deal again")
         return self.settings.replay
 
     def _replay_from(self, start) -> None:
@@ -1227,12 +1232,12 @@ class Room:
         r = self._require_replay()
         queue, user = r.get("queue"), r.get("user")
         if queue is None or not self.puzzle_loader:
-            raise ValueError("no more puzzles here")
+            raise ValueError("No more puzzles here")
         pos = r["pos"] + 1
         while pos < len(queue):
             spec = self.puzzle_loader(user, queue[pos])
             if spec:
-                self.start_replay(spec, queue, pos, user)
+                self.start_replay(spec, queue, pos, user, r.get("title"))
                 return
             pos += 1
         raise ValueError("That was the last one.")
@@ -1262,15 +1267,15 @@ class Room:
         for the app to show, and to the player's puzzles to save (Rooms.save_puzzle)."""
         t, r = self.table, self.settings.replay
         if seat != t.controller_to_act():
-            raise ValueError("it isn't your turn")
+            raise ValueError("It isn't your turn")
         p = r["puzzle"]
         if kind == "play":
             card = str(msg.get("card", ""))
             if card not in t.play.legal_cards():
-                raise ValueError("that card can't be played now")
+                raise ValueError("That card can't be played now")
             self._puzzle_ahead()
             if not self._puzzle_facts:
-                raise ValueError("this puzzle needs a card")
+                raise ValueError("This puzzle needs a card")
             facts = await asyncio.shield(self._puzzle_facts[1])
             answer = judge_card(r, facts, card)
         else:
@@ -1290,25 +1295,42 @@ class Room:
         if self._bot_task is None or self._bot_task.done():
             self._bot_task = asyncio.create_task(self._run_bots())
 
+    BOT_RETRIES = (2, 5, 10, 20, 30, 60)  # seconds between tries when a bot's turn fails
+
     async def _run_bots(self) -> None:
-        loop = asyncio.get_running_loop()
+        failed = 0  # tries in a row
         while self.table and self.table.is_bot_turn():
-            await asyncio.sleep(self._wait())
-            async with self.lock:
-                if not (self.table and self.table.is_bot_turn()):
+            try:
+                if not await self._bot_turn():
                     break
-                card = self.table.phase == PLAYING
-                started = time.monotonic()
-                await loop.run_in_executor(None, at, BOT, self.table.bot_step)
-                if card:  # for the Admin page's Load tab: how long players waited on the bot's thinking
-                    timings.record("bot", time.monotonic() - started)
-                if self.table.phase == DONE:
-                    await loop.run_in_executor(None, at, HINT, self.record_result)
-            await self.broadcast()
-            self.kick_odds_ahead()
+                failed = 0
+            except Exception:  # the table must not stay stuck on this turn: try again, less and less often
+                if failed == len(self.BOT_RETRIES):
+                    log.exception("table %s: a bot's turn kept failing; waiting for someone to come back", self.code)
+                    return
+                log.exception("table %s: a bot's turn failed; trying again", self.code)
+                await asyncio.sleep(self.BOT_RETRIES[failed])
+                failed += 1
         self.kick_hint()
         self.kick_odds()
 
+    async def _bot_turn(self) -> bool:
+        """One bot's call or card, sent to everyone. False when it isn't a bot's turn after all."""
+        loop = asyncio.get_running_loop()
+        await asyncio.sleep(self._wait())
+        async with self.lock:
+            if not (self.table and self.table.is_bot_turn()):
+                return False
+            card = self.table.phase == PLAYING
+            started = time.monotonic()
+            await loop.run_in_executor(None, at, BOT, self.table.bot_step)
+            if card:  # for the Admin page's Load tab: how long players waited on the bot's thinking
+                timings.record("bot", time.monotonic() - started)
+            if self.table.phase == DONE:
+                await loop.run_in_executor(None, at, HINT, self.record_result)
+        await self.broadcast()
+        self.kick_odds_ahead()
+        return True
 
     # --- review odds -----------------------------------------------------------------
     def kick_odds(self) -> None:
@@ -1626,8 +1648,19 @@ def _server_code(code: str) -> bool:
     return len(code) in (4, 6) and set(code) <= set(CODE_LETTERS)
 
 
+def _played_by(snap: dict, user: str | None) -> dict:
+    """A table sent by a phone, with every account in it replaced by the one signed in there (None for a guest),
+    whatever the phone says. This comes before the table is rebuilt, since rebuilding one saved during a claim scores
+    its board, and a board goes to the accounts at the table."""
+    return {**snap, "players": {seat: {**p, "user": user} for seat, p in snap["players"].items()}}
+
+
 class TableClosed(ValueError):
     """The table was closed on the Admin page: a copy of it on a phone can't bring it back."""
+
+
+class StorageDown(RuntimeError):
+    """Storage didn't answer, so whether a table exists can't be told: not the same as a table that has ended."""
 
 
 class Rooms:
@@ -1651,6 +1684,10 @@ class Rooms:
         self.save_puzzle = save_puzzle  # (user id, puzzle id, right or None if removed): Your mistakes (puzzles.py)
         self._dirty: set[str] = set()
         self._saver: asyncio.Task | None = None
+        self._saved_rev: dict[str, int] = {}  # code: the update of each table that storage has (see save_all)
+        self._gone: dict[str, Room] = {}  # tables no longer in play whose boards aren't saved yet
+        self._again: asyncio.TimerHandle | None = None  # the next try after storage failed
+        self._again_codes: set[str] = set()  # and the tables it is for
         self._boot: list[dict] | None = None  # the tables in storage at start, for tables_of
 
     def _adopt(self, room: Room) -> Room:
@@ -1673,23 +1710,24 @@ class Rooms:
         is still this table's (the same seat token), and gets a new one otherwise (a table started offline, or one the
         server has let go of and given away). Raises ValueError if it isn't a table one person plays with the bots."""
         try:
-            room = Room.restore(snap)
+            if snap.get("table"):
+                saved.deal(snap["table"].get("hands"))
+            room = Room.restore(_played_by(snap, user))
         except Exception as exc:
-            raise ValueError("that table can't be read") from exc
+            raise ValueError("That table can't be read") from exc
         if self.was_closed(room.code, token):
             raise TableClosed(f"Table {room.code} was closed")
         if not room.carriable() or room.person(token)[1] is None:
-            raise ValueError("only your own table with the bots can come back")
-        for p in room.players.values():  # the account it plays for is the one signed in, whatever the phone says
-            p.user = user
-            p.connections = set()
+            raise ValueError("Only your own table with the bots can come back")
         here = self.get(room.code) if len(room.code) in (4, 6) and room.code.isalpha() else None
         if here is None or here.person(token)[1] is None:
             if here is not None or self._saved(room.code) or not (len(room.code) == CODE_LENGTH
                                                                    and set(room.code) <= set(CODE_LETTERS)):
                 room.code = self._new_code()
         elif any(p.connections for p in [*here.players.values(), *here.watchers.values()]):
-            raise ValueError("this table is open on another device")
+            raise ValueError("This table is open on another device")
+        elif len(here.players) > 1:  # someone sat down since: a phone's copy mustn't replace their table
+            raise ValueError("Other people are at this table now")
         room.rev = max(room.rev, here.rev + 1 if here else 0)
         return self._adopt(room)
 
@@ -1701,6 +1739,8 @@ class Rooms:
         "HOME" there and got a code here when another device picked it up), so its seats' tokens are remembered too.
         Returns the table if it was in memory."""
         room = self.rooms.pop(code, None)
+        if room:
+            self._let_go(room)
         keys = [code] if _server_code(code) else []  # never "HOME", the code every table on a phone starts with
         if room:
             keys += [f"seat:{p.token}" for p in room.players.values() if p.token]
@@ -1808,7 +1848,7 @@ class Rooms:
         if not was or was.get("taken") or time.time() - was["at"] > self.JUMP:
             return None
         try:
-            return was["at"], Room.restore(was["snap"])
+            return was["at"], Room.restore(_played_by(was["snap"], user))
         except Exception:
             return None
 
@@ -1845,6 +1885,18 @@ class Rooms:
         code = code.upper()
         return self._pick(code, await asyncio.to_thread(self._saved, code))
 
+    async def find(self, code: str) -> Room | None:
+        """aget(), but StorageDown when storage fails and the table isn't in memory: None only when it has ended."""
+        code = code.upper()
+        try:
+            snap = await asyncio.to_thread(self._read_saved, code)
+        except Exception as exc:
+            if code in self.rooms:
+                return self.rooms[code]
+            log.warning("could not read table %s from storage: %s", code, exc)
+            raise StorageDown(code) from exc
+        return self._pick(code, snap)
+
     def _pick(self, code: str, snap: dict | None) -> Room | None:
         room = self.rooms.get(code)
         # a newer copy than ours: saved by the other copy of the server while a deploy was switching over
@@ -1852,6 +1904,7 @@ class Rooms:
                 p.connections for p in [*room.players.values(), *room.watchers.values()]))):
             try:
                 room = self._adopt(Room.restore(snap))
+                self._saved_rev[code] = snap.get("rev", 0)
             except Exception:
                 log.exception("could not bring back table %s", code)
                 return room
@@ -1918,7 +1971,11 @@ class Rooms:
     def _boot_saved(self) -> list[dict]:
         """The tables in storage when the server started (read once): later ones are in memory, or were closed."""
         if self._boot is None:
-            self._boot = self._all_saved() if self.store else []
+            try:
+                self._boot = self._read_all_saved() if self.store else []
+            except Exception as exc:  # not remembered, so the next look asks again
+                log.warning("could not list saved tables: %s", exc)
+                return []
         return self._boot
 
     def claim_parked(self, user_id: str) -> str | None:
@@ -1953,20 +2010,24 @@ class Rooms:
 
     def _all_saved(self) -> list[dict]:
         try:
-            rows = self.store.query("rooms", "r")
+            return self._read_all_saved()
         except Exception as exc:
             log.warning("could not list saved tables: %s", exc)
             return []
+
+    def _read_all_saved(self) -> list[dict]:
+        rows = self.store.query("rooms", "r")
         return [snap for _, snap in rows if time.time() - snap.get("saved", 0) <= self.KEEP]
 
     def _saved(self, code: str) -> dict | None:
-        if not self.store:
-            return None
         try:
-            snap = self.store.get("rooms", "r", code)
+            return self._read_saved(code)
         except Exception as exc:
             log.warning("could not read table %s from storage: %s", code, exc)
             return None
+
+    def _read_saved(self, code: str) -> dict | None:
+        snap = self.store.get("rooms", "r", code) if self.store else None
         if snap and time.time() - snap.get("saved", 0) > self.KEEP:
             return None
         return snap
@@ -1984,51 +2045,95 @@ class Rooms:
         if self._saver is None or self._saver.done():
             self._saver = loop.create_task(self._save_soon())
 
+    RETRY = 15.0  # seconds before trying again after storage failed
+
+    def _let_go(self, room: Room) -> None:
+        """A table is taken out of play: what it still has to save for its players is kept until it's saved."""
+        self._saved_rev.pop(room.code, None)
+        if room.finished or room.retracted or room.chose or room.puzzle_marks:
+            self._gone[room.code] = room
+            self._changed(room)
+
+    def _to_save(self, room: Room) -> list[tuple[str, str, Callable | None]]:
+        """What a table holds for its players' accounts until it's saved: (its list, what it is, how it's saved)."""
+        return [("retracted", "remove an undone board", self.drop_board),
+                ("chose", "remember the table settings", self.save_settings),
+                ("puzzle_marks", "save an answer to a puzzle", self.save_puzzle),
+                ("finished", "save a finished board", self.save_board)]
+
     async def _save_soon(self) -> None:
         await asyncio.sleep(0.5)
         while self._dirty:
             codes, self._dirty = self._dirty, set()
+            failed = set()
             for code in codes:
+                ok = True
+                for room in [r for r in (self._gone.get(code), self.rooms.get(code)) if r]:
+                    for name, what, save in self._to_save(room):
+                        while save and (waiting := getattr(room, name)):
+                            item = waiting.pop(0)
+                            try:
+                                await asyncio.to_thread(save, *item)
+                            except (ValueError, TypeError, LookupError, AttributeError) as exc:
+                                # something wrong with the record itself: trying again would fail for good
+                                log.exception("could not %s for %s: %s", what, item[0], exc)
+                            except Exception as exc:  # storage: tried again later
+                                log.warning("could not %s for %s: %s", what, item[0], exc)
+                                # kept for the next try, unless Undo took the board back meanwhile
+                                if not (name == "finished" and any(
+                                        u == item[0] and rec.get("finished_at") == item[1].get("finished_at")
+                                        for u, rec in room.retracted)):
+                                    getattr(room, name).insert(0, item)
+                                ok = False
+                                break
+                gone = self._gone.get(code)
+                if gone and not (gone.finished or gone.retracted or gone.chose or gone.puzzle_marks):
+                    del self._gone[code]
                 room = self.rooms.get(code)
-                if room and self.drop_board:
-                    while room.retracted:
-                        user, rec = room.retracted.pop(0)
-                        try:
-                            await asyncio.to_thread(self.drop_board, user, rec)
-                        except Exception as exc:
-                            log.warning("could not remove an undone board from %s's history: %s", user, exc)
-                if room and self.save_settings:
-                    while room.chose:
-                        user, chosen = room.chose.pop(0)
-                        try:
-                            await asyncio.to_thread(self.save_settings, user, chosen)
-                        except Exception as exc:
-                            log.warning("could not remember %s's table settings: %s", user, exc)
-                if room and self.save_puzzle:
-                    while room.puzzle_marks:
-                        user, pid, right = room.puzzle_marks.pop(0)
-                        try:
-                            await asyncio.to_thread(self.save_puzzle, user, pid, right)
-                        except Exception as exc:
-                            log.warning("could not save %s's answer to a puzzle: %s", user, exc)
-                if room and self.save_board:
-                    while room.finished:
-                        user, rec = room.finished.pop(0)
-                        try:
-                            await asyncio.to_thread(self.save_board, user, rec)
-                        except Exception as exc:
-                            log.warning("could not save a finished board to %s's history: %s", user, exc)
                 if room and self.store:
+                    rev = room.rev
                     try:
                         await asyncio.to_thread(self.store.put, "rooms", "r", code, room.snapshot())
+                        self._saved_rev[code] = rev
                     except Exception as exc:  # the game goes on; it just won't survive a restart until a save works
                         log.warning("could not save table %s: %s", code, exc)
+                        ok = False
+                if not ok:
+                    failed.add(code)
+            if failed:
+                self._try_again(failed)
+
+    def _try_again(self, codes: set[str]) -> None:
+        """Storage failed: these tables are saved again in a while, whether or not anything more happens at them."""
+        def go() -> None:
+            self._again = None
+            self._dirty |= codes
+            if self._saver is None or self._saver.done():
+                self._saver = asyncio.get_running_loop().create_task(self._save_soon())
+
+        if self._again:
+            self._again.cancel()
+            codes = codes | self._again_codes
+        self._again_codes = codes
+        self._again = asyncio.get_running_loop().call_later(self.RETRY, go)
 
     def save_all(self) -> None:
-        """At shutdown: everything, now."""
+        """At shutdown: everything not saved yet, now. A table storage already has as it is here is left alone, and so
+        is one saved with later updates: while a deploy switches over, the new copy of the server may have it."""
+        for code, room in [*self._gone.items(), *self.rooms.items()]:
+            for name, what, save in self._to_save(room):
+                for item in getattr(room, name) if save else ():
+                    try:
+                        save(*item)
+                    except Exception as exc:
+                        log.warning("could not %s for %s at shutdown: %s", what, item[0], exc)
         for code, room in list(self.rooms.items()):
+            if not self.store or (code not in self._dirty and self._saved_rev.get(code) == room.rev):
+                continue
             try:
-                self.store and self.store.put("rooms", "r", code, room.snapshot())
+                there = self.store.get("rooms", "r", code)
+                if not there or there.get("rev", 0) <= room.rev:
+                    self.store.put("rooms", "r", code, room.snapshot())
             except Exception as exc:
                 log.warning("could not save table %s at shutdown: %s", code, exc)
 
@@ -2038,3 +2143,4 @@ class Rooms:
             idle = not any(p.connections for p in [*r.players.values(), *r.watchers.values()])
             if idle and now - r.created > max_age:
                 del self.rooms[code]
+                self._let_go(r)

@@ -5,13 +5,11 @@ import SuitText from "./SuitText";
 
 /** One convention: how it works, example auctions with the system's meanings, and a practice button. A card-play
  * rule of thumb (`rule`) has the same kind of page, and its Practice opens Your mistakes with only that rule's hands. */
-export default function ConventionPage({ id, practicing, onPractice, onBack, home, back = "Settings", rule, waiting = 0 }: {
+export default function ConventionPage({ id, practicing, onPractice, home, rule, waiting = 0 }: {
   id: string;
-  back?: string; // where the back button goes
   home?: boolean; // opened from the home screen (its menu, or Learn & practice): Practice starts a bot table
   practicing: boolean;
   onPractice?: (on: boolean) => void; // a rule's page opened from the review has none: practice is in Learn & practice
-  onBack: () => void;
   rule?: boolean; // a rule of thumb (server game/rules.py), not a convention or lesson
   waiting?: number; // a rule's puzzles waiting in Your mistakes
 }) {
@@ -22,9 +20,6 @@ export default function ConventionPage({ id, practicing, onPractice, onBack, hom
 
   return (
     <div className="lesson">
-      <button className="small" onClick={onBack}>
-        ‹ {back}
-      </button>
       {!page ? (
         <p className="muted">Loading…</p>
       ) : (

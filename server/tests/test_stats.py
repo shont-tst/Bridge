@@ -153,3 +153,17 @@ def test_level_excludes_the_same_boards():
     facts = [board_facts(r) for r in recs]
     assert stats_from_facts(facts)["level"]["hands"] == 25
     assert stats_from_facts(facts, hints=True)["level"]["hands"] == 0  # the level follows the ticks too
+
+
+def test_hands_played_for_a_bot_partner_count_as_declared():
+    r = rec(seat="S", declarer="N", lost_me=1, made=False)
+    f = board_facts(r)
+    assert f["role"] == "declarer" and f["lost"] == 1 and f["makeable"] and not f["made"]
+    r["bots"] = ["E", "W"]  # a person in partner's seat declared: they played both hands
+    assert board_facts(r)["role"] == "dummy"
+
+
+def test_trend_days_are_pacific():
+    from datetime import datetime, timezone
+    at = datetime(2026, 12, 22, 3, 0, tzinfo=timezone.utc).timestamp()  # 7 PM on the 21st in California
+    assert [d["day"] for d in stats.trend([{"par": 0, "score": 5, "at": at}], 30)] == ["2026-12-21"]

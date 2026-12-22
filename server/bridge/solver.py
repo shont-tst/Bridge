@@ -2,7 +2,7 @@
 
 DDS is C code that isn't safe to run from two threads at once, and a crash inside it would take the whole server
 down with every table on it. In a worker process, calls queue up there instead of behind one lock in the server, and
-if the worker ever crashes it is started again and the call tried once more; the tables carry on.
+if the worker ever crashes, or gets stuck (STUCK), it is started again and the call tried once more; the tables carry on.
 
 BRIDGE_SOLVER_WORKERS sets how many workers run side by side (default: one per processor the container may use, since
 each keeps one processor busy; each also holds DDS's memory), and
@@ -22,7 +22,9 @@ import os
 import itertools
 import queue
 import threading
+import time
 from concurrent.futures import Future, ProcessPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
 from concurrent.futures.process import BrokenProcessPool
 
 log = logging.getLogger("bridge.solver")
@@ -30,10 +32,14 @@ _pool: ProcessPoolExecutor | None = None
 _lock = threading.Lock()
 
 # how urgent a call is: lower goes first. Someone is waiting for a bot's card or a hint they tapped alike, so those
-# take turns; a hint worked out in case it's tapped, and the review's odds, wait.
+# take turns; a hint worked out in case it's tapped, and the review's odds, wait; work for the server's spare time
+# (idle.py) waits for everything.
 BOT = HINT = 0
-WARM, REVIEW = 1, 2
+WARM, REVIEW, IDLE = 1, 2, 3
 CHUNK = 8  # deals sent to a worker at a time
+# A worker that takes this many seconds over one piece is stuck, not busy: it is stopped and started again, as after a
+# crash. A piece normally takes a few seconds at most, so this is far beyond a slow one on a crowded processor.
+STUCK = 300.0
 
 
 class Cancelled(Exception):
@@ -74,8 +80,16 @@ def _current() -> Job:
     return getattr(_local, "job", None) or Job(REVIEW)
 
 
+# Spare-time work (IDLE) also thinks in the server between its solver calls, which takes the processor from whoever is
+# waiting. So an IDLE call waits until nothing more urgent has come to the solver for QUIET seconds, and while a
+# `hold()` is on (the speed check, which must time the server as tables find it, not as spare-time work leaves it).
+QUIET = 2.0
+_last_urgent = 0.0  # time.monotonic() of the last call more urgent than IDLE, queued or answered
+_holds = 0
+
 _queue: queue.PriorityQueue = queue.PriorityQueue()
 _seq = itertools.count()
+_running: list[int] = []  # the urgency of each call a worker is on now
 _dispatchers: list[threading.Thread] = []
 
 
@@ -133,13 +147,28 @@ def _restart(broken: ProcessPoolExecutor) -> None:
 def _dispatch() -> None:
     """One per worker: hands the most urgent waiting call to the pool, so the pool never holds a queue of its own."""
     while True:
-        _, _, fn, args, fut = _queue.get()
+        priority, _, fn, args, fut = _queue.get()
         if not fut.set_running_or_notify_cancel():
             continue
+        with _lock:
+            _running.append(priority)
         try:
             fut.set_result(_call(fn, *args))
         except BaseException as exc:
             fut.set_exception(exc)
+        finally:
+            with _lock:
+                _running.remove(priority)
+
+
+def busy(than: int = IDLE) -> bool:
+    """Whether the solver has anything more urgent than `than` waiting or running: spare-time work waits for this to
+    clear before it starts another piece."""
+    with _lock:
+        if any(p < than for p in _running):
+            return True
+    with _queue.mutex:
+        return any(item[0] < than for item in _queue.queue)
 
 
 def _start_dispatchers() -> None:
@@ -151,23 +180,83 @@ def _start_dispatchers() -> None:
                 _dispatchers.append(t)
 
 
+class hold:
+    """`with hold(): ...` keeps spare-time work (IDLE) from starting a piece inside, and first waits (up to WAIT
+    seconds) for any piece already running to finish, so what runs inside has the server to itself."""
+    WAIT = 30.0
+
+    def __enter__(self) -> None:
+        global _holds
+        with _lock:
+            _holds += 1
+        end = time.monotonic() + self.WAIT
+        while time.monotonic() < end:
+            with _lock:
+                if not any(p >= IDLE for p in _running):
+                    return
+            time.sleep(0.05)
+
+    def __exit__(self, *exc) -> None:
+        global _holds
+        with _lock:
+            _holds -= 1
+
+
+def _wait_for_quiet() -> None:
+    """An IDLE call waits here while anything else uses the server (see QUIET)."""
+    while True:
+        with _lock:
+            clear = not _holds and time.monotonic() - _last_urgent >= QUIET
+        if clear and not busy():
+            return
+        time.sleep(0.2)
+
+
+def _urgent() -> None:
+    global _last_urgent
+    with _lock:
+        _last_urgent = time.monotonic()
+
+
 def _run(fn, *args):
     j = _current()
     if j.cancelled:
         raise Cancelled()
+    if j.priority >= IDLE:
+        _wait_for_quiet()
+        if j.cancelled:
+            raise Cancelled()
+    else:
+        _urgent()
     if os.environ.get("BRIDGE_SOLVER_IN_PROCESS") == "1":
         return fn(*args)
     _start_dispatchers()
     fut: Future = Future()
     _queue.put((j.priority, next(_seq), fn, args, fut))
-    return fut.result()
+    try:
+        return fut.result()
+    finally:
+        if j.priority < IDLE:
+            _urgent()
+
+
+def _stop(pool: ProcessPoolExecutor) -> None:
+    """Ends a pool whose worker is stuck: shutting it down would wait for the worker, so the worker is killed."""
+    for p in list((getattr(pool, "_processes", None) or {}).values()):
+        p.kill()
+    _restart(pool)
 
 
 def _call(fn, *args):
     for attempt in (1, 2):
         pool = _get_pool()
         try:
-            return pool.submit(fn, *args).result()
+            return pool.submit(fn, *args).result(STUCK)
+        except FutureTimeout:
+            log.error("the solver worker was stuck for %.0f seconds; starting it again (attempt %d)", STUCK, attempt)
+            _stop(pool)
+            if attempt == 2:
+                raise
         except BrokenProcessPool:
             log.error("the solver worker stopped; starting it again (attempt %d)", attempt)
             _restart(pool)

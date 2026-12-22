@@ -10,12 +10,16 @@ Progress is kept per puzzle in the `puzzles` table (partition: the user): a wron
 a right one too until it has been right twice, and then it's done. After a wrong answer the player can remove a
 puzzle they disagree with ("Don't show this again"), and it never comes back. Puzzles stay out of My stats; the AI coach sees a
 summary (connector.py).
+
+The weekly note (weekly.py) opens its own set: the player's waiting puzzles of the habit it picked, then new deals
+made for it (drills.py), kept in the `drills` table and named by drills.PREFIX in their ids. Those come only in that
+set, not in Your mistakes.
 """
 from __future__ import annotations
 
 import time
 
-from .bidpath import add_outcomes, verdict
+from .bidpath import add_outcomes, costly, verdict
 from .core.cards import partner
 from .game.replay import COME_BACK, RETIRE
 from .game.rules import RULES, rule_of
@@ -38,8 +42,7 @@ def spots(rec: dict, seat: str) -> list[dict]:
     out = []
     for b in review.get("bidding") or []:
         if b.get("seat") == seat and isinstance(b.get("index"), int):
-            v = verdict(b.get("outcome"), seat)
-            if v and v["verdict"] == "hurt":
+            if costly(b.get("outcome"), seat):
                 out.append({"kind": "call", "index": b["index"]})
     for i, c in enumerate((review.get("play") or {}).get("cards") or []):
         if c.get("by") == seat and c.get("lost", 0) - c.get("back", 0) > 0 and is_mistake(c):
@@ -73,6 +76,9 @@ def parse_id(pid: str) -> tuple[str, str, int] | None:
     return key, "card" if what[0] == "c" else "call", int(what[1:])
 
 
+OWN = 6  # the weekly note's practice: the player's own puzzles in it, at most
+
+
 class Puzzles:
     def __init__(self, store, accounts):
         self.store = store
@@ -88,6 +94,31 @@ class Puzzles:
         `rule`: only cards that broke that rule of thumb (game/rules.py)."""
         return [pid for pid, k, r in self._waiting(user_id, now)
                 if (kinds is None or k in kinds) and (rule is None or r == rule)]
+
+    def _due(self, p: dict | None, now: float) -> bool:
+        return p is None or (p.get("right", 0) < RETIRE and not p.get("removed") and p.get("due", 0) <= now)
+
+    def week(self, user_id: str, now: float | None = None) -> dict | None:
+        """The weekly note (weekly.py), with its practice set: `own` puzzles of the player's and `new` ones from new
+        deals, waiting now; `queue` is the set in order. None when there's no note this week."""
+        from .drills import PREFIX
+        from .weekly import note
+        now = time.time() if now is None else now
+        n = note(self.accounts.facts(user_id), now)
+        if not n:
+            return None
+        rule, kind = n.get("rule"), n.get("kind")
+        own = [pid for pid, k, r in self._waiting(user_id, now)
+               if (r == rule if rule else (k == kind and not r))][:OWN]
+        progress = self._progress(user_id)
+        new = []
+        for rk, rec in self.store.query("drills", user_id):
+            if rk.startswith(n["week"] + "-") and rec.get("drill") == rule:
+                for spot in spots(rec, rec.get("seat") or "S"):
+                    pid = puzzle_id(PREFIX + rk, spot)
+                    if self._due(progress.get(pid), now):
+                        new.append(pid)
+        return {**n, "own": len(own), "new": len(new), "queue": own + new}
 
     def _waiting(self, user_id: str, now: float | None = None) -> list[tuple[str, str, str | None]]:
         """(puzzle id, kind, rule or None) for every puzzle waiting now, in queue order."""
@@ -105,8 +136,13 @@ class Puzzles:
         return new + [pid for _, pid in sorted(back)]
 
     def summary(self, user_id: str) -> dict:
-        """For the home screen and the AI coach: how many are waiting, and how the player has done with them."""
+        """For the home screen and the AI coach: how many are waiting, and how the player has done with them, and the
+        weekly note (`week`, without its queue) when there is one."""
         progress = self._progress(user_id)
+        try:
+            week = self.week(user_id)
+        except Exception:  # noqa: BLE001  the note is extra: never let it stop Your mistakes
+            week = None
         waiting = self._waiting(user_id)
         return {"waiting": len(waiting), "kinds": {k: sum(1 for _, x, _r in waiting if x == k) for k in KINDS},
                 "rules": {r: n for r in RULES if (n := sum(1 for *_, x in waiting if x == r))},
@@ -114,7 +150,8 @@ class Puzzles:
                 "right": sum(p.get("right", 0) for p in progress.values()),
                 "wrong": sum(p.get("wrong", 0) for p in progress.values()),
                 "done": sum(1 for p in progress.values() if p.get("right", 0) >= RETIRE and not p.get("removed")),
-                "removed": sum(1 for p in progress.values() if p.get("removed"))}
+                "removed": sum(1 for p in progress.values() if p.get("removed")),
+                **({"week": {k: v for k, v in week.items() if k != "queue"}} if week else {})}
 
     def spec(self, user_id: str, pid: str) -> dict | None:
         """The replay spec for one puzzle (game/replay.py): the board's deal, calls and cards, the spot to start
@@ -123,7 +160,9 @@ class Puzzles:
         if not parsed:
             return None
         key, kind, index = parsed
-        rec = self.accounts.board(user_id, key)
+        from .drills import PREFIX
+        drill = key.startswith(PREFIX)
+        rec = self.store.get("drills", user_id, key[len(PREFIX):]) if drill else self.accounts.board(user_id, key)
         if not rec or not rec.get("hands"):
             return None
         seat = rec.get("seat") or "S"
@@ -136,7 +175,8 @@ class Puzzles:
         review = rec.get("review") or {}
         calls = list(rec.get("calls") or [])
         p = (self._progress(user_id).get(pid) or {})
-        puzzle = {"id": pid, "key": key, "kind": kind, "index": index, "right": p.get("right", 0)}
+        puzzle = {"id": pid, "key": key, "kind": kind, "index": index, "right": p.get("right", 0),
+                  **({"drill": True} if drill else {})}
         if kind == "card":
             c = review["play"]["cards"][index]
             puzzle.update(card=c["card"], odds=c.get("odds"), reach=c.get("reach"), best=c.get("best"))

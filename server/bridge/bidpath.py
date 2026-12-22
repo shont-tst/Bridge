@@ -16,6 +16,9 @@ from .core.scoring import duplicate_score
 
 MAX_CALLS = 60  # an auction never gets near this; a guard against a loop
 SAME = 20  # points either way that count as no difference (an overtrick, a part score's odd trick)
+# An average cost smaller than this is within what 30 deals bid by bots can tell apart, so a mistakes-only review
+# lists such a call only when it also cost on the deal itself.
+SMALL = 75
 
 
 @lru_cache(maxsize=16)
@@ -192,5 +195,16 @@ def verdict(o: dict | None, seat: str) -> dict | None:
     mate = {"N": "S", "S": "N", "E": "W", "W": "E"}[seat]
     who = ("your call" if not later else "partner bid on" if later == [mate]
            else "opponents bid on" if mate not in later else "both sides bid on")
-    return {"points": diff, "verdict": "helped" if diff > SAME else "hurt" if diff < -SAME else "no difference",
-            "contract_set_by": who}
+    here = (o["actual_dd_ns"] - o["system_dd_ns"]) * sign
+    out = {"points": diff, "verdict": "helped" if diff > SAME else "hurt" if diff < -SAME else "no difference",
+           "contract_set_by": who}
+    if avg and -SMALL < diff < -SAME and here >= -SAME:
+        out["slight"] = True  # a small average cost that didn't cost on this deal: not listed as a mistake
+    return out
+
+
+def costly(o: dict | None, seat: str) -> bool:
+    """A call a mistakes-only review lists (and Your mistakes practices): it cost on average, by at least SMALL
+    points or on this deal too."""
+    v = verdict(o, seat)
+    return bool(v) and v["verdict"] == "hurt" and not v.get("slight")

@@ -10,8 +10,8 @@ depends on its level (`BotPlayer.vul_for`): see docs/bots.md.
 - "save": when only they are vulnerable and they bid a game over our known 10-card fit, bid one more as a
   sacrifice with a weak hand (10 HCP or less) and a singleton or void.
 
-Tried and left out (Fable review, 2026-11-12): more caution vulnerable against not (pre-empts only with a good suit,
-2-level overcalls with 2 more points). It cost 94 IMPs on 3,000 deals, because pre-empting still paid.
+Tried and left out (Fable review, 2026-11-12): more caution vulnerable against not (preempts only with a good suit,
+2-level overcalls with 2 more points). It cost 94 IMPs on 3,000 deals, because preempting still paid.
 
 Every change carries a `note` the Why pop-up shows.
 """

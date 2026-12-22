@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { deviceName } from "./connection";
 
 /** Signing in with a passkey (Face ID, Touch ID, a fingerprint or the screen lock), and what comes with an account:
  * the friends list, invites to play and phone notifications. The token is kept on this phone only. */
@@ -59,7 +60,7 @@ export async function api<T = any>(path: string, body?: object, token?: string |
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Something went wrong. Please try again.");
+  if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Something went wrong. Try again.");
   return data as T;
 }
 
@@ -167,6 +168,7 @@ export function useAccount() {
   }, [setUser]);
 
   const signOut = useCallback(() => {
+    void stopPush(loadToken());
     saveToken(null);
     setToken(null);
     setUser(null);
@@ -194,7 +196,7 @@ export function useAccount() {
     async (name: string, invite?: string | null) => {
       const o = await api("/api/auth/register/options", { name, invite });
       const credential = await createPasskey(o.options);
-      const r = await api("/api/auth/register/verify", { challenge_id: o.challenge_id, credential });
+      const r = await api("/api/auth/register/verify", { challenge_id: o.challenge_id, credential, device: deviceName() });
       signedIn(r.token, r.user);
     },
     [signedIn],
@@ -232,7 +234,7 @@ export async function turnOnNotifications(account: Account): Promise<User> {
   const key = account.config?.push_key;
   if (!key) throw new Error("Notifications aren't available yet");
   const permission = await Notification.requestPermission();
-  if (permission !== "granted") throw new Error("Notifications are blocked for this app in your phone's Settings");
+  if (permission !== "granted") throw new Error("Notifications are blocked for this app in this device's Settings");
   const reg = await navigator.serviceWorker.register("/sw.js");
   await navigator.serviceWorker.ready;
   const sub = (await reg.pushManager.getSubscription()) ?? (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: fromB64(key) }));
@@ -247,6 +249,30 @@ export async function turnOffNotifications(account: Account): Promise<User> {
     /* the server forgets the phone either way */
   }
   return account.call<User>("/api/me/notify", { on: false });
+}
+
+/** This phone's address for notifications, if it has them on. */
+export async function pushEndpoint(): Promise<string | undefined> {
+  try {
+    const reg = await navigator.serviceWorker?.getRegistration("/sw.js");
+    return (await reg?.pushManager?.getSubscription())?.endpoint;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Signing out: invites for this account stop coming to this phone. The server forgets the phone, and the phone drops
+ * its sign-up, so either one is enough (with no internet, or once signed out from another phone). */
+async function stopPush(token: string | null) {
+  const endpoint = await pushEndpoint();
+  if (!endpoint) return;
+  if (token) void api("/api/me/push/stop", { endpoint }, token).catch(() => {});
+  try {
+    const reg = await navigator.serviceWorker.getRegistration("/sw.js");
+    await (await reg?.pushManager.getSubscription())?.unsubscribe();
+  } catch {
+    /* the server's part is enough */
+  }
 }
 
 // --- presence: the live friends list and invites, while the app is open -----------------------------------
@@ -317,23 +343,25 @@ export function lastSeen(t?: number): string {
   return days === 1 ? "Last here yesterday" : `Last here ${days} days ago`;
 }
 
-// --- the Admin page -----------------------------------------------------------------------------------------
-/** The server's answer when an admin action needs Face ID again (bridge/admin.py CONFIRM). */
+// --- Face ID again --------------------------------------------------------------------------------------------
+/** The server's answer when something needs Face ID again (bridge/accounts.py CONFIRM). */
 const CONFIRM = "Please confirm with Face ID";
 
-/** An admin call that removes or puts back data: if the server asks for Face ID again, ask for it, then retry. */
-export async function withFaceId<T>(account: Account, fn: () => Promise<T>): Promise<T> {
+/** A call a phone left signed in isn't enough for (adding or removing a passkey; on the Admin page, removing or putting
+ * back data): if the server asks for Face ID again, ask for it, then retry. */
+export async function withFaceId<T>(account: Account, fn: () => Promise<T>, at: "me" | "admin" = "admin"): Promise<T> {
   try {
     return await fn();
   } catch (e) {
     if ((e as Error).message !== CONFIRM) throw e;
   }
-  const o = await account.call("/api/admin/confirm/options", {});
+  const o = await account.call(`/api/${at}/confirm/options`, {});
   const credential = await getPasskey(o.options);
-  await account.call("/api/admin/confirm/verify", { challenge_id: o.challenge_id, credential });
+  await account.call(`/api/${at}/confirm/verify`, { challenge_id: o.challenge_id, credential });
   return fn();
 }
 
+// --- the Admin page -----------------------------------------------------------------------------------------
 /** Downloads a file an admin call returns (a backup), keeping its name. */
 export async function adminDownload(account: Account, path: string, name: string): Promise<void> {
   const res = await fetch(path, { headers: { Authorization: `Bearer ${account.token}` } });

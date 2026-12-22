@@ -27,6 +27,7 @@ from urllib.parse import urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
 from . import site
+from .accounts import same
 from .coach import board_sheet, contract_text, hint_sheet, instructions, table_sheet
 from .puzzles import Puzzles
 from .stats import own_play, stats_from_facts
@@ -46,6 +47,7 @@ CODE_LIFE = 5 * 60
 ACCESS_LIFE = 3600
 GRANT_LIFE = 90 * 24 * 3600  # a connection not used for this long has to sign in again
 MAX_PENDING = 1000
+UNUSED_LIFE = 24 * 3600  # an AI app registered but not connected to any account is forgotten after this
 MAX_CLIENTS = 500
 MAX_NOTES = 10  # "working on" notes an AI coach may keep with an account
 CALLS_PER_HOUR = 200  # tool calls per player: plenty for a conversation, not for a script
@@ -96,7 +98,8 @@ STATS_FIELDS = {
     "before": "the same figures for the stretch of days just before, to compare (null if none)",
     "boards": "boards finished",
     "all_boards": "boards finished before any were left out",
-    "second_imps": "IMPs per board against the second table, averaged (null until a board has one)",
+    "second_imps": "IMPs per board against the second table, averaged (null until a board has one; a board played "
+                   "again several times counts its own average)",
     "second_boards": "boards that have a second table result",
     "second_bidding": "the bidding's share of second_imps per board: both contracts scored as if played with every "
                       "card seen, so the card play doesn't count",
@@ -106,7 +109,7 @@ STATS_FIELDS = {
                         "other table's bots count too",
     "vs_par": "average score against double-dummy par per board (plus beats par)",
     "at_or_above_par": "percent of boards scoring at or above par",
-    "declared": "hands the player declared",
+    "declared": "hands the player declared, or played for a bot partner who declared (they play both hands)",
     "makeable": "of those, contracts that make with every card seen",
     "made": "of the makeable ones, how many the player made",
     "declarer_lost": "tricks lost per hand against double dummy as declarer (dummy's cards too)",
@@ -152,13 +155,30 @@ BOARD_SECOND_FIELDS = {
     "imps_for_you": "your_score_at_duplicate against their_score_for_you in IMPs (plus: the player did better)",
     "bidding_imps": "the bidding's share of imps_for_you: both contracts scored as if played with every card seen",
     "play_imps": "the rest of imps_for_you: the card play at both tables",
-    "second_table_imps": "IMPs against the second table (null until it has been played)",
+    "replays": "the second table played again, up to 5 times in all, in the server's spare time (the first is the one "
+               "above; bots below level 10 don't always play the same way twice)",
+    "average_imps_for_you": "imps_for_you averaged over the replays, rounded: what the review and my_stats use once "
+                            "there are replays",
+    "average_bidding_imps": "bidding_imps averaged over the replays",
+    "average_play_imps": "average_imps_for_you minus average_bidding_imps",
+    "second_table_imps": "IMPs against the second table (null until it has been played; the average once it has been "
+                         "replayed)",
     "rule_of_thumb": "the card-play rule a mistake broke, when the cards show one applied (the app has a short page "
                      "on each in Learn & practice)",
     "better_bet_after_later_guess": "how often the better card works once the player's next decision is counted as "
                                     "a guess they can't see through (only on cards marked needs a later guess)",
+    "given_back_later": "the other side's own costly card that later handed back some of what this card cost (the "
+                        "card keeps its dd_tricks_lost; this says why the result came out better)",
+    "tricks_given_back": "how many of this card's tricks that later card handed back",
     "why": "the app's reason a costly card cost the trick, as the player sees it in the review (only for a winner an "
            "opponent ruffed, so most cards have none)",
+    "played_out": "for a call off the system that cost on average: the contract the table reached and the one the "
+                  "system's call would have reached, both played out by level 10 bots in all four seats on deals that "
+                  "fit what the caller could see (worked out in the server's spare time, so missing at first). The "
+                  "app's verdict on the call stays on the double-dummy average; this shows how it went in real play",
+    "deals": "how many deals were played out",
+    "table_contract_made": "on how many of those deals the table's contract made (null: the table passed it out)",
+    "system_contract_made": "on how many the system's contract made (null: the system passes it out)",
 }
 # In the example boards that coaching_overview and mistake_patterns quote
 EXAMPLE_FIELDS = {
@@ -192,6 +212,21 @@ PUZZLE_FIELDS = {
     "done": "puzzles answered right twice, which then stop coming back",
     "removed": "puzzles the player removed after a wrong answer because they disagree it was a mistake; they never "
                "come back (worth asking about: the player may have a point, or may be missing the idea)",
+    "week": "the app's weekly note, shown in My stats and Learn & practice as This week (left out when there is "
+            "none): the one habit to work on, picked on Monday from the player's mistakes in the week before "
+            "(Monday to Sunday, Pacific time), only when that week had 3 or more and the habit came up at least twice. "
+            "Build on it rather than suggest something else",
+    "habit": "what the note is about: \"rule:<id>\" for a card-play rule of thumb, or \"kind:<kind>\" (as in kinds) "
+             "when the mistakes fit no rule",
+    "rule": "the rule of thumb's id, when the habit is one",
+    "kind": "the kind of mistake, when the habit is no rule of thumb",
+    "title": "the habit as the note names it (Work on: ...)",
+    "doing": "what the player kept doing, as the note says it (\"4 of your 7 mistakes were <doing>\")",
+    "count": "the week's mistakes of this habit",
+    "before": "the same habit's mistakes in the week before that",
+    "own": "the player's own puzzles of this habit waiting in the note's practice set",
+    "new": "puzzles from new deals in the practice set: made by the app for this rule of thumb (bots played them; a "
+           "tempting card at that spot would break the rule), not hands the player played",
 }
 
 
@@ -221,7 +256,7 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {
          "limit": {"type": "integer", "minimum": 1, "maximum": 50, "description": "Boards per page (default 10)"},
          "cursor": {"type": "string", "description": "next_cursor from the previous page"},
-         "role": {"type": "string", "enum": ["declarer", "dummy", "defender"], "description": "Only boards in this role"},
+         "role": {"type": "string", "enum": ["declarer", "dummy", "defender"], "description": "Only boards in this role (a board a bot partner declared counts as declarer: the player played both hands)"},
          "since": {"type": "string", "description": "First day, YYYY-MM-DD (Pacific time)"},
          "until": {"type": "string", "description": "Last day, YYYY-MM-DD (Pacific time)"},
          "min_level": {"type": "integer", "minimum": 1, "maximum": 7, "description": "Lowest contract level"},
@@ -290,7 +325,10 @@ TOOLS = [
      "description": "The player's calls across boards, a page of boards at a time: for each, their hand, the "
                     "auction before the call, what it meant, the system's call and meaning when it differed, "
                     "whether they asked for help first, and how the board ended (contract, tricks, double-dummy "
-                    "tricks, score and par). By default only calls that left the system; set all_calls for every call.",
+                    "tricks, score and par). By default only calls that left the system; set all_calls for every call. "
+                    "against_system.slight is true for a call that cost under 75 points on average and not on "
+                    "this deal: the app's review doesn't list it as a mistake, as that is within the "
+                    "estimate's noise.",
      "inputSchema": {"type": "object", "properties": {
          "since": {"type": "string", "description": "First day, YYYY-MM-DD (Pacific time)"},
          "until": {"type": "string", "description": "Last day, YYYY-MM-DD (Pacific time)"},
@@ -331,7 +369,10 @@ TOOLS = [
                     "one of its checks fits (an opponent who has shown out and would ruff, partner or dummy who can "
                     "ruff, trumps still out, a finesse that scores when one opponent holds the honor, and on defense "
                     "partner's lead or long suit or a trump lead against dummy's ruffs; for a call, a call the hand just misses and what it lacks); most hints "
-                    "have none, and it comes from the same layouts as the odds, never from hidden cards.",
+                    "have none, and it comes from the same layouts as the odds, never from hidden cards. "
+                    "goal_out_of_reach: when no card makes (or beats) the contract more than about half the time, "
+                    "the hint picks the card that most often loses no trick (takes as many as the best card on "
+                    "that layout), as the review judges it, with those odds.",
      "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
      "annotations": {"readOnlyHint": True, "openWorldHint": False}},
     {"name": "my_stats",
@@ -341,7 +382,7 @@ TOOLS = [
                     "undos used, their level on the bots' 1 to 10 scale, and IMPs per board against the second "
                     "table, split into bidding, declaring and defending. Score against par scores each board the "
                     "same way as par: game and part-score bonuses on the board, and at rubber the part score "
-                    "already below the line counts towards game. " + SECOND_TABLE + " A single board says more "
+                    "already below the line counts toward game. " + SECOND_TABLE + " A single board says more "
                     "about the cards than the player; the averages over many boards are the measure."
                     + fields_text(STATS_FIELDS),
      "inputSchema": {"type": "object", "properties": {
@@ -388,8 +429,8 @@ class Connector:
         apps = [redirect_app(u) for u in uris]
         if not all(apps):
             raise OAuthError("invalid_redirect_uri", f"This AI app isn't one {site.app_name()} connects to yet.")
-        if len(self.store.query("aiclients", "c")) >= MAX_CLIENTS:
-            raise OAuthError("temporarily_unavailable", "Too many apps registered. Please try again later.", 503)
+        if not self._make_room():
+            raise OAuthError("temporarily_unavailable", "Too many apps registered. Try again later.", 503)
         method = body.get("token_endpoint_auth_method") or "none"
         if method not in ("none", "client_secret_post", "client_secret_basic"):
             method = "none"
@@ -408,6 +449,30 @@ class Connector:
             out["client_name"] = row["name"]
         self.store.put("aiclients", "c", client_id, row)
         return out
+
+    def _make_room(self) -> bool:
+        """Every connection registers an AI app first, whether or not the player then taps Allow. One nobody finished
+        connecting goes after UNUSED_LIFE, and when there are MAX_CLIENTS the oldest without a connection goes. Apps
+        connected to a player's account stay. False when there are MAX_CLIENTS of those."""
+        now = time.time()
+        rows = self.store.query("aiclients", "c")
+        old = [cid for cid, c in rows if not c.get("used") and now - (c.get("created") or 0) > UNUSED_LIFE]
+        if not old and len(rows) < MAX_CLIENTS:
+            return True
+        connected = {g.get("client") for u in self.accounts.all_users() for _, g in self.store.query("aigrants", u["id"])}
+        connected |= {x["client"] for x in [*self.pending.values(), *self.codes.values()] if x["exp"] > now}
+        spare = [(cid, c) for cid, c in sorted(rows, key=lambda r: r[1].get("created") or 0) if cid not in connected]
+        gone = {cid for cid, _ in spare if cid in old}
+        for cid, _ in spare:
+            if len(rows) - len(gone) < MAX_CLIENTS:
+                break
+            gone.add(cid)
+        for cid in gone:
+            self.store.delete("aiclients", "c", cid)
+        for cid, c in rows:  # connected before this was noted: no need to look at it again
+            if cid in old and cid not in gone:
+                self.store.put("aiclients", "c", cid, {**c, "used": now})
+        return len(rows) - len(gone) < MAX_CLIENTS
 
     def _client(self, client_id: str) -> dict | None:
         return self.store.get("aiclients", "c", str(client_id)) if client_id else None
@@ -429,7 +494,7 @@ class Connector:
         now = time.time()
         self.pending = {k: v for k, v in self.pending.items() if v["exp"] > now}
         if len(self.pending) >= MAX_PENDING:
-            raise OAuthError("temporarily_unavailable", "Too many sign-ins at once. Please try again shortly.", 503)
+            raise OAuthError("temporarily_unavailable", "Too many sign-ins at once. Try again shortly.", 503)
         rid = secrets.token_urlsafe(16)
         self.pending[rid] = {"client": q["client_id"], "app": client["app"], "redirect": redirect,
                              "challenge": q["code_challenge"], "state": q.get("state"), "exp": now + REQUEST_LIFE}
@@ -466,7 +531,7 @@ class Connector:
             raise OAuthError("invalid_client", "Unknown client", 401)
         if client.get("secret"):
             given = (basic[1] if basic else None) or form.get("client_secret", "")
-            if not hmac.compare_digest(_hash(given), client["secret"]):
+            if not same(_hash(given), client["secret"]):
                 raise OAuthError("invalid_client", "Wrong client secret", 401)
         return client_id, client
 
@@ -481,21 +546,23 @@ class Connector:
                 raise OAuthError("invalid_grant", "Return address doesn't match.")
             verifier = form.get("code_verifier", "")
             check = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
-            if not verifier or not hmac.compare_digest(check, got["challenge"]):
+            if not verifier or not same(check, got["challenge"]):
                 raise OAuthError("invalid_grant", "PKCE check failed.")
             user = self.accounts.user(got["user"])
             if not user:
                 raise OAuthError("invalid_grant", "This account no longer exists.")
             gid = secrets.token_urlsafe(12)
-            grant = {"client": client_id, "app": got["app"], "gen": user.get("gen", 0), "created": time.time()}
+            grant = {"client": client_id, "app": got["app"], "gen": self.accounts.gen(user), "created": time.time()}
+            if not client.get("used"):  # so it stays (_make_room)
+                self.store.put("aiclients", "c", client_id, {**client, "used": time.time()})
             return self._issue(user["id"], gid, grant)
         if kind == "refresh_token":
             uid, gid, secret = (form.get("refresh_token", "").split(".") + ["", "", ""])[:3]
             grant = self.store.get("aigrants", uid, gid) if uid and gid else None
             user = self.accounts.user(uid) if grant else None
-            if (not grant or not user or grant.get("client") != client_id or grant.get("gen", 0) != user.get("gen", 0)
+            if (not grant or not user or grant.get("client") != client_id or grant.get("gen", 0) != self.accounts.gen(user)
                     or time.time() - grant.get("refreshed", grant["created"]) > GRANT_LIFE
-                    or not hmac.compare_digest(_hash(secret), grant.get("refresh", ""))):
+                    or not same(_hash(secret), grant.get("refresh", ""))):
                 raise OAuthError("invalid_grant", "Please connect again.")
             return self._issue(uid, gid, grant)
         raise OAuthError("unsupported_grant_type")
@@ -520,20 +587,21 @@ class Connector:
             return None
         body = f"{prefix}.{uid}.{gid}.{issued}"
         good = hmac.new(self.accounts.secret(), body.encode(), hashlib.sha256).hexdigest()[:32]
-        if prefix != "ai1" or not hmac.compare_digest(sig, good) or not issued.isdigit() \
+        if prefix != "ai1" or not same(sig, good) or not issued.isdigit() \
                 or time.time() - int(issued) > ACCESS_LIFE:
             return None
         grant = self.store.get("aigrants", uid, gid)
         user = self.accounts.user(uid) if grant else None
-        if not user or grant.get("gen", 0) != user.get("gen", 0):  # removed, or Sign out other phones
+        if not user or grant.get("gen", 0) != self.accounts.gen(user):  # removed, or Sign out other devices
             return None
         return user
 
     # --- the player's connections, for their account sheet ------------------------------------------
     def connections(self, user: dict) -> list[dict]:
+        gen = self.accounts.gen(user)
         rows = [{"id": gid, "app": g.get("app", "AI app"), "since": g.get("created"), "last": g.get("refreshed"),
                  "used": g.get("used")}  # the last call that pulled their data (note_use), not a token refresh
-                for gid, g in self.store.query("aigrants", user["id"]) if g.get("gen", 0) == user.get("gen", 0)]
+                for gid, g in self.store.query("aigrants", user["id"]) if g.get("gen", 0) == gen]
         return sorted(rows, key=lambda r: -(r["since"] or 0))
 
     def disconnect(self, user: dict, gid: str) -> None:
@@ -610,7 +678,7 @@ class Connector:
 
     async def _live(self, user: dict, name: str) -> dict:
         if not self._allowed(user):
-            return _text({"error": "That's a lot of questions for one hour. Please try again a little later."}, True)
+            return _text({"error": "That's a lot of questions for one hour. Try again a little later."}, True)
         seats = [(p.last, room, seat) for room in list(self.rooms.rooms.values())
                  for seat, p in room.players.items() if p.user == user["id"]]
         phone = self.rooms.parked_room(user["id"])  # a bot table on their phone (bridge/local.py), as of its last copy
@@ -625,7 +693,7 @@ class Connector:
                     raise ValueError("AI coaching during play is off at this table")
                 t = room.table
                 if not t or t.phase == "done" or t.controller_to_act() != seat:
-                    raise ValueError("the app's hint is only for your turn on a board in progress")
+                    raise ValueError("The app's hint is only for your turn on a board in progress")
                 return _text(hint_sheet(await room.hint(seat)))
             async with room.lock:
                 state = room.coach_view(seat)
@@ -642,7 +710,7 @@ class Connector:
         if name not in {t["name"] for t in TOOLS}:
             raise ValueError(f"Unknown tool {name}")
         if not self._allowed(user):
-            return _text({"error": "That's a lot of questions for one hour. Please try again a little later."}, True)
+            return _text({"error": "That's a lot of questions for one hour. Try again a little later."}, True)
         uid = user["id"]
         if name == "last_board_review":
             rec = self._last_board(uid)

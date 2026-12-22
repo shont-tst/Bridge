@@ -1,4 +1,4 @@
-"""Strong 2C, weak twos and pre-empts: openings' follow-ups."""
+"""Strong 2C, weak twos and preempts: openings' follow-ups."""
 from __future__ import annotations
 
 from ...core.auction import is_bid
@@ -176,7 +176,7 @@ WEAK_TWO = [
          lambda ctx, c: (shows("Feature ask: 15+ HCP, forcing", (15, 37), forcing=True,
                                artificial=True) if c == "2N" else
                          shows("No interest", (0, 14), signoff=True) if c == "P" else
-                         shows("Pre-emptive raise / game", signoff=True)),
+                         shows("Preemptive raise / game", signoff=True)),
          priority=70),
 ]
 
@@ -239,7 +239,7 @@ def _preempter_rebid_ok(ev, ctx, c):
     return c == cheapest(ctx, o)
 
 
-# --- pre-empts ---------------------------------------------------------------------
+# --- preempts ---------------------------------------------------------------------
 
 PRE = {"3C", "3D", "3H", "3S", "4C", "4D", "4H", "4S"}
 partner_preempt = seq(PRE, "P", opener="pd")
@@ -267,25 +267,25 @@ def _pre_resp_ok(ev, ctx, c):
 
 
 PREEMPT = [
-    Rule("Response to pre-empt", partner_preempt, lambda ctx: ctx.legal, _pre_resp_ok,
+    Rule("Response to preempt", partner_preempt, lambda ctx: ctx.legal, _pre_resp_ok,
          lambda ctx, c: (shows("No interest", (0, 15)) if c == "P" else
                          shows("Penalty") if not is_bid(c) else
-                         shows("Pre-emptive raise or game", signoff=True)
+                         shows("Preemptive raise or game", signoff=True)
                          if c[1] == ctx.since_open[0][1] else
                          shows("To play", (16, 37)) if c == "3N" else
                          shows(f"16+, 5+ {NAMES.get(c[1], '')}, forcing", (16, 37), forcing=True,
                                **({c[1]: 5} if c[1] in SUITS else {}))),
          priority=70),
-    Rule("Pre-empter: pass unless forced", seq(PRE, "P", is_bid, "P", opener="me"),
+    Rule("Preempter: pass unless forced", seq(PRE, "P", is_bid, "P", opener="me"),
          lambda ctx: ctx.legal, _preempter_rebid_ok,
-         lambda ctx, c: shows("Pre-empter's rebid"), priority=70),
+         lambda ctx, c: shows("Preempter's rebid"), priority=70),
 ]
 
 STRONG_2C_CONV = Convention("strong_2c", "Strong 2♣",
                             "2♣ is the only forcing opening: 22+ points. 2♦ is waiting.",
                             STRONG_2C)
 WEAK_TWO_RESP = Convention("weak_two_responses", "Responses to weak twos",
-                           "Raises are pre-emptive; 2NT asks for a feature.", WEAK_TWO, core=True)
-PREEMPT_RESP = Convention("preempt_responses", "Responses to pre-empts",
+                           "Raises are preemptive; 2NT asks for a feature.", WEAK_TWO, core=True)
+PREEMPT_RESP = Convention("preempt_responses", "Responses to preempts",
                           "Raise with 3-card support; 16+ bids game or a forcing new suit.",
                           PREEMPT, core=True)

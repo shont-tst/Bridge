@@ -74,7 +74,7 @@ def test_too_many_new_rooms_is_refused(limited):
     for _ in range(n):
         assert client.post("/api/rooms").status_code == 200
     r = client.post("/api/rooms")
-    assert r.status_code == 429 and "wait" in r.json()["detail"]
+    assert r.status_code == 429 and "Wait" in r.json()["detail"]
     other = {"X-Forwarded-For": "198.51.100.7"}
     assert client.post("/api/rooms", headers=other).status_code == 200
     assert client.get("/api/health").status_code == 200  # Azure's checks are never limited
@@ -194,3 +194,49 @@ def test_wrong_table_codes_are_forgotten_after_an_hour():
         lim.missed_code("1.2.3.4", now=1000.0 + i)
     assert lim.too_many_misses("1.2.3.4", now=1100.0) and not lim.too_many_misses("5.6.7.8", now=1100.0)
     assert not lim.too_many_misses("1.2.3.4", now=1000.0 + MAX_MISSES + 3600)
+
+
+def test_guests_cant_take_every_table(monkeypatch, limited, tmp_path):
+    """Guests need no invite, so their tables take up at most half of the limit, one address has at most two open,
+    and tables made ahead of time count when they're opened."""
+    store = SqliteStore(tmp_path / "t.db", durable=True)
+    monkeypatch.setattr(server.accounts, "store", store)
+    monkeypatch.setattr(server.accounts, "_secret", None)
+    monkeypatch.setattr(server.accounts, "_admin", None)
+    monkeypatch.setattr(server.admin, "store", store)
+    monkeypatch.setattr(server.admin, "_table_limit", 8)
+    monkeypatch.setattr(server, "rooms", Rooms())
+    server.accounts._new_user("Owner")
+    pat = server.accounts._new_user("Pat")
+    signed = {"Authorization": f"Bearer {server.accounts.token_for(pat)}"}
+    client = TestClient(server.app)
+
+    def new(who, headers=None):
+        return client.post("/api/rooms", json={}, headers={"x-forwarded-for": who, **(headers or {})})
+
+    def join(code, who, **hello):
+        ws = client.websocket_connect(f"/ws/{code}", headers={"x-forwarded-for": who}).__enter__()
+        ws.send_json({"type": "join", "name": "Guest", **hello})
+        return ws, ws.receive_json()
+
+    codes = [new("203.0.113.1").json()["code"] for _ in range(3)]
+    spare = new("203.0.113.3").json()["code"]
+    open_ = [join(c, "203.0.113.1") for c in codes[:2]]
+    assert [m["type"] for _, m in open_] == ["joined", "joined"]
+    refused = join(codes[2], "203.0.113.1")[1]  # made while there was room
+    assert refused["type"] == "error" and "already have 2" in refused["message"] and not refused.get("fatal")
+    assert "already have 2" in new("203.0.113.1").json()["detail"]
+    assert join(codes[0], "203.0.113.1")[1]["type"] == "joined"  # at a table that's already open there's no question
+
+    more = [join(new("203.0.113.2").json()["code"], "203.0.113.2") for _ in range(2)]
+    assert [m["type"] for _, m in more] == ["joined", "joined"]
+    assert "tables for guests" in new("203.0.113.3").json()["detail"]  # four of eight
+    assert "tables for guests" in join(spare, "203.0.113.3")[1]["message"]
+
+    code = new("203.0.113.3", signed).json()["code"]  # a player with an account still gets one
+    token = signed["Authorization"].split()[1]
+    assert join(code, "203.0.113.3", auth=token)[1]["type"] == "joined"
+    assert join(code, "203.0.113.1")[1]["type"] == "joined"  # and guests can join them there
+    second = new("203.0.113.3", signed).json()["code"]
+    assert join(second, "203.0.113.3", auth=token)[1]["type"] == "joined"
+    assert "already have 2" in new("203.0.113.3", signed).json()["detail"]

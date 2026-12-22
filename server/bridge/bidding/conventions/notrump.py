@@ -151,7 +151,7 @@ R += [
     Rule("Accept invitation", nt(("2N",), nt_bidder=True), "3N",
          lambda ev, ctx, c: is_max(ev, ctx), shows("Maximum, accepting", (17, 18)), priority=60),
     Rule("Decline invitation", nt(("2N",), nt_bidder=True), "P", lambda *a: True,
-         shows("Minimum, declining", (15, 16)), priority=40),
+         lambda ctx, c: shows("Minimum, declining", (st(ctx).lo, st(ctx).hi - 1)), priority=40),
     Rule("Accept quantitative", nt(("4N",), nt_bidder=True), "6N",
          lambda ev, ctx, c: is_max(ev, ctx), shows("Maximum, accepting slam"), priority=60),
     Rule("Decline quantitative", nt(("4N",), nt_bidder=True), "P", lambda *a: True,
@@ -172,6 +172,30 @@ R += [
 ]
 
 # --- Stayman -------------------------------------------------------------------------
+
+
+def stayman_major(ctx: Ctx) -> str | None:
+    """The major opener has just shown in answer to my Stayman."""
+    s = st(ctx)
+    if "stayman" in ctx.engine.enabled and _after_reply(ctx) and s.ours[1][1] in "HS":
+        return s.ours[1][1]
+    return None
+
+
+def quantitative_4nt(ctx: Ctx) -> bool:
+    """Responder's 4NT now invites slam and doesn't ask for aces: after a completed transfer or Stayman's answer. When
+    opener showed a major, 4♣ (Gerber) asks for aces with a fit; with Gerber off, 4NT has to stay Blackwood there."""
+    s = st(ctx)
+    if s is None or s.i_am_nt or len(s.ours) != 2:
+        return False
+    if stayman_major(ctx):
+        return "gerber" in ctx.engine.enabled
+    return _after_reply(ctx) and "stayman" in ctx.engine.enabled or \
+        _is_transfer_start(ctx, False) and "jacoby" in ctx.engine.enabled
+
+
+def _quantitative(s: NTState, extra: str = "", **lengths):
+    return shows(f"Quantitative: {s.quant}-{s.slam - 1} HCP{extra}, invites slam", (s.quant, s.slam - 1), **lengths)
 
 
 def _stayman_ok(ev, ctx, c):
@@ -230,7 +254,8 @@ def _after_reply(ctx):
 
 
 def _resp_after_reply_calls(ctx):
-    return ["P", "2H", "2S", "2N", "3H", "3S", "3N", "4H", "4S"]
+    calls = ["P", "2H", "2S", "2N", "3H", "3S", "3N", "4H", "4S", "6N"]
+    return calls + ["4N"] if quantitative_4nt(ctx) else calls
 
 
 def _resp_after_reply_ok(ev, ctx, c):
@@ -239,6 +264,10 @@ def _resp_after_reply_ok(ev, ctx, c):
     rs = reply[1]
     fit = rs in "HS" and ev.len(rs) >= 4
     weak = s.inv is not None and ev.hcp < s.inv
+    if not fit and ev.hcp >= s.slam and "6N" in ctx.legal:  # with Gerber off there was no asking for aces
+        return c == "6N"
+    if not fit and quantitative_4nt(ctx) and s.quant <= ev.hcp < s.slam and (rs != "D" or max(major_lengths(ev)) < 5):
+        return c == "4N"
     if s.level == 1:
         if weak:  # garbage Stayman
             if rs == "D":
@@ -272,6 +301,10 @@ def _resp_after_reply_meaning(ctx, c):
         return shows("Invitational, 8-9 HCP; no fit for the major shown", (8, 9))
     if c == "3N":
         return shows("To play; no fit for the major shown", (s.game, s.quant - 1))
+    if c == "4N":
+        return _quantitative(s, "" if rs == "D" else f", no fit for {rs}")
+    if c == "6N":
+        return shows("To play", (s.slam, 37), signoff=True)
     if c[1] == rs:
         if c[0] == "3":
             return shows(f"Invitational raise, 4 {rs}", (8, 9), **{rs: 4})
@@ -301,6 +334,10 @@ def _opener_after_stayman_ok(ev, ctx, c):
         return c == ("3N" if mx else "P")
     if cont == "3N":
         return c == ("4S" if four_s else "P")
+    if cont == "4N":
+        if four_s:  # responder has 4 spades too: an 8-card fit is worth a point
+            return c == ("6S" if ev.hcp >= s.hi - 1 else "5S")
+        return c == ("6N" if mx else "P")
     if cont[0] == "3" and cont[1] == reply[1]:  # invitational raise
         return c == (f"4{reply[1]}" if mx else "P")
     if cont[0] == "3" and cont[1] in "HS":  # 5-card major, forcing
@@ -308,10 +345,22 @@ def _opener_after_stayman_ok(ev, ctx, c):
     return c == "P"
 
 
+def _opener_after_stayman_meaning(ctx, c):
+    if st(ctx).ours[2] != "4N":
+        return shows("Opener's rebid after Stayman")
+    if c == "5S":
+        return shows("Minimum with 4 S too: declining slam, to play", signoff=True, S=4)
+    if c == "6S":
+        return shows("Accepting slam with 4 S too", signoff=True, S=4)
+    if c == "6N":
+        return shows("Maximum, accepting slam", signoff=True)
+    return shows("Minimum, declining slam", signoff=True)
+
+
 STAYMAN += [
     Rule("Opener's last word after Stayman", _opener_after_stayman,
-         ["P", "3S", "3N", "4H", "4S"], _opener_after_stayman_ok,
-         lambda ctx, c: shows("Opener's rebid after Stayman"), priority=78),
+         ["P", "3S", "3N", "4H", "4S", "5S", "6S", "6N"], _opener_after_stayman_ok,
+         _opener_after_stayman_meaning, priority=78),
 ]
 
 # --- Stayman after the opponents interfere ---------------------------------------------
@@ -536,6 +585,9 @@ def _after_completion_ok(ev, ctx, c):
         return c == "P"
     if s.inv is not None and ev.hcp < s.game:
         return c == (f"3{m}" if n >= 6 else "2N")
+    if ev.hcp >= s.quant:
+        # 16-17 opposite 15-17: with a 6-card major the slam is there, with 5 invite it (18+ is only here with Gerber off)
+        return c == (f"6{m}" if n >= 6 else "4N" if ev.hcp < s.slam else "6N")
     return c == (f"4{m}" if n >= 6 else "3N")
 
 
@@ -549,15 +601,22 @@ def _after_completion_meaning(ctx, c):
     if c == f"3{m}":
         return shows(f"Invitational, 6+ {m}", (8, 9), **{m: 6})
     if c == "3N":
-        return shows(f"Game values, exactly 5 {m}: choose 3NT or 4{m}", (s.game, 37),
+        return shows(f"Game values, exactly 5 {m}: choose 3NT or 4{m}", (s.game, s.quant - 1),
                      **{m: (5, 5)})
-    return shows(f"Game, 6+ {m}", (s.game, 37), signoff=True, **{m: 6})
+    if c == "4N":
+        return _quantitative(s, f", exactly 5 {m}", **{m: (5, 5)})
+    if c == "6N":
+        return shows(f"To play, exactly 5 {m}", (s.slam, 37), signoff=True, **{m: (5, 5)})
+    if c == f"6{m}":
+        return shows(f"Slam, 6+ {m}", (s.quant, 37), signoff=True, **{m: 6})
+    return shows(f"Game, 6+ {m}", (s.game, s.quant - 1), signoff=True, **{m: 6})
 
 
 JACOBY += [
     Rule("Responder after transfer",
          lambda ctx: _is_transfer_start(ctx, False) and len(st(ctx).ours) == 2,
-         lambda ctx: ["P", "2N", f"3{_target(ctx)}", "3N", f"4{_target(ctx)}"],
+         lambda ctx: ["P", "2N", f"3{_target(ctx)}", "3N", f"4{_target(ctx)}", "4N",
+                      f"6{_target(ctx)}", "6N"],
          _after_completion_ok, _after_completion_meaning, priority=80),
 ]
 
@@ -576,12 +635,24 @@ def _opener_after_transfer_ok(ev, ctx, c):
         return c == (f"4{m}" if mx else "P")
     if cont == "3N":
         return c == (f"4{m}" if n >= 3 else "P")
+    if cont == "4N":
+        if n >= 3:  # an 8-card fit is worth a point
+            return c == (f"6{m}" if ev.hcp >= s.hi - 1 else f"5{m}")
+        return c == ("6N" if mx else "P")
     return c == "P"
 
 
 def _opener_after_transfer_meaning(ctx, c):
     m = _target(ctx)
     s = st(ctx)
+    if s.ours[2] == "4N":
+        if c == f"5{m}":
+            return shows(f"Minimum with 3+ {m}: declining slam, to play", signoff=True, **{m: 3})
+        if c == f"6{m}":
+            return shows(f"Accepting slam with 3+ {m}", (s.hi - 1, s.hi + 1), signoff=True, **{m: 3})
+        if c == "6N":
+            return shows(f"Maximum with only 2 {m}, accepting slam", signoff=True, **{m: (2, 2)})
+        return shows("Minimum, declining slam", signoff=True)
     if c == "P":
         return shows("Declining", (s.lo, s.hi - 1), signoff=True)
     if c == f"3{m}":
@@ -595,7 +666,7 @@ def _opener_after_transfer_meaning(ctx, c):
 JACOBY += [
     Rule("Opener after transfer continuation",
          lambda ctx: _is_transfer_start(ctx, True) and len(st(ctx).ours) == 3,
-         lambda ctx: ["P", f"3{_target(ctx)}", "3N", f"4{_target(ctx)}"],
+         lambda ctx: ["P", f"3{_target(ctx)}", "3N", f"4{_target(ctx)}", f"5{_target(ctx)}", f"6{_target(ctx)}", "6N"],
          _opener_after_transfer_ok, _opener_after_transfer_meaning, priority=80),
 ]
 
@@ -739,5 +810,3 @@ MINOR_T_CONV = Convention("minor_transfer", "2♠ minor-suit transfer",
                           MINOR_T)
 for r in MINOR_T:
     r.needs = ("jacoby",)
-GERBER_CONV = Convention("gerber", "Gerber",
-                         "4♣ over 1NT/2NT asks for aces: 4♦=0/4, 4♥=1, 4♠=2, 4NT=3.", GERBER)

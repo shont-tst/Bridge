@@ -6,6 +6,7 @@ export interface Meaning {
   alert: boolean;
   forcing: boolean;
   hcp: [number, number] | null;
+  points?: [number, number] | null; // a raise counts short suits: the points it shows, already in the text ([0, 37] = no range)
 }
 
 /** Why a bot made a call: the system rule it followed; its hand and other calls it fit only once the board is over. */
@@ -76,7 +77,7 @@ export interface CardReview {
   reach?: number; // tricks the side to play could still take, all cards seen
   back?: number; // tricks the other side gave straight back (netted out: the review charges `lost - back`)
   given_back?: { card: string; by: Seat; seat: Seat }; // the other side's card that gave it back
-  later_back?: { card: string; by: Seat; seat: Seat; trick: number }; // the other side gave it back by the next trick (not netted)
+  later_back?: { card: string; by: Seat; seat: Seat; trick: number; tricks?: number }; // the other side gave `tricks` of it back later (not netted)
   why?: Why; // a winner an opponent ruffed: why it cost the trick
   // judged only on what the player could see, over sampled layouts of the hidden cards.
   // tricks: the side's total it could have had with all cards seen; played/best_pct: % of layouts each card reaches it
@@ -98,7 +99,18 @@ export interface BidReview {
   // the auction bid again by the system from its call, both contracts scored double dummy (server bidpath.py)
   outcome?: { system_contract: Contract | null; system_dd_ns: number; actual_dd_ns: number; bid_after?: Seat[];
     // averaged over deals of the other hands that fit what the caller could see (from 2.5 on)
-    avg?: { points_ns: number; deals: number; helped: number; hurt: number } | null } | null;
+    avg?: { points_ns: number; deals: number; helped: number; hurt: number } | null;
+    // a costly call played out by level 10 on deals like this, in the server's spare time (server game/realplay.py);
+    // {} when it couldn't be
+    real?: RealPlay | Record<string, never> } | null;
+}
+
+/** Both contracts of a costly call played out by level 10: how often each made, and the caller's side's average. */
+export interface RealPlay {
+  v: number;
+  deals: number;
+  mine: { contract: Contract | null; made: number | null; points: number };
+  system: { contract: Contract | null; made: number | null; points: number };
 }
 
 /** The same deal played again with level 10 bots in a person's seat and their partner's and the table's bots as
@@ -118,7 +130,15 @@ export interface SecondTable {
   imps: number;
   bidding_imps?: number; // the IMPs from the two contracts, both played with every card seen
   play_imps?: number; // the rest
+  // played again in the server's spare time (server idle.py): every replay, this one first, and their average, which
+  // the review and My stats use
+  runs?: SecondRun[];
+  average?: { runs: number; imps: number; bidding_imps?: number; play_imps?: number };
 }
+
+/** One replay of the second table. */
+export type SecondRun = Pick<SecondTable, "contract" | "tricks" | "score" | "imps" | "bidding_imps" | "play_imps" |
+  "auction" | "play" | "claimed">;
 
 export interface BoardReview {
   bidding?: BidReview[];
@@ -206,7 +226,8 @@ export interface PuzzleAnswer {
   // a card puzzle
   card?: string; // the card tapped
   better?: string; // the card shown as the answer: the one tapped when right, else the best on the odds
-  original?: string; // the card played at the table
+  original?: string; // the card played at the table (with `drill`, a tempting card there: the deal is a new one)
+  drill?: boolean; // a new deal made for the weekly note's practice (server drills.py), not a hand the player played
   seat?: Seat; // whose card it is (dummy's, when declarer plays it)
   trick?: number;
   pct?: Record<string, number>; // how often each of those cards takes `tricks` tricks
@@ -229,11 +250,29 @@ export interface ReplayInfo {
   puzzles: boolean;
   n?: number;
   of?: number;
-  key?: string; // the saved board the puzzle comes from
+  key?: string | null; // the saved board the puzzle comes from (none for a new deal)
+  drill?: boolean; // a new deal made for the weekly note's practice (server drills.py)
+  title?: string | null; // the set's name at the top of the table when it isn't Your mistakes ("This week")
   kind?: "card" | "call";
   trick?: number | null;
   answer?: PuzzleAnswer | null;
   playing_on?: boolean; // chose Play on from here (or Play this deal again) after answering
+}
+
+/** This week: the one habit to work on, from last week's mistakes (server weekly.py, puzzles.Puzzles.week). */
+export interface WeekNote {
+  week: string; // the Monday of the week it covers
+  habit: string; // "rule:<id>" or "kind:<kind>"
+  rule?: string; // a rule of thumb's id (server game/rules.py)
+  kind?: string;
+  title: string; // "Second hand low"
+  doing: string; // "playing high second hand"
+  count: number; // the week's mistakes of this habit
+  total: number; // all the week's mistakes
+  before: number; // this habit's mistakes the week before
+  boards: { key: string; board: number }[]; // the week's boards that show it, newest first
+  own: number; // the player's own puzzles of it waiting
+  new: number; // puzzles from new deals waiting
 }
 
 /** What the server needs to play a deal again (game/replay.py's spec). */
@@ -292,7 +331,9 @@ export type Hint =
       samples: number;
       odds?: { card: string; pct: number }[]; // the hinted card and the next best, % of layouts that reach the goal
       goal?: "make" | "beat";
-      extra?: { label: string; odds: { card: string; pct: number }[] }; // making is about equal: odds of one trick more ("10 tricks", "Down 2")
+      // making is about equal: odds of one trick more ("10 tricks", "Down 2"); or, with `more` false, the goal is out of
+      // reach: odds of losing no trick, as the review judges each card ("Loses no trick")
+      extra?: { label: string; more?: boolean; odds: { card: string; pct: number }[] };
       signal?: string; // what the card tells partner, at a table that plays signals, or the opening lead's rule
       decision?: string; // board/decision: a firmer answer to a hint the player hid stays hidden
       firming?: boolean; // a close call: the first layouts' answer, with more layouts on the way
@@ -339,12 +380,14 @@ export interface ConventionInfo {
   default_on: boolean;
   core: boolean;
   lesson: boolean;
+  group?: string; // Openings, After 1NT or 2NT, ...: the list comes in this order
 }
 
 export interface LessonInfo {
   id: string;
   title: string;
   description: string;
+  group?: string;
 }
 
 export interface ConventionPage extends ConventionInfo {

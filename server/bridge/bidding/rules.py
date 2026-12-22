@@ -13,7 +13,7 @@ from typing import Any, Callable, Iterable
 from ..core.auction import is_bid
 from .context import Ctx
 from .evaluation import Eval
-from .shows import Shows
+from .shows import Shows, ranges
 
 Situation = Callable[[Ctx], bool]
 HandTest = Callable[[Eval, Ctx, str], bool]
@@ -57,6 +57,7 @@ class Convention:
     core: bool = False  # part of the base system; cannot be switched off
 
     def __post_init__(self):
+        self.description = ranges(self.description)
         for r in self.rules:
             r.module = self.id
 

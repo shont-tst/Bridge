@@ -265,6 +265,17 @@ def test_a_report_from_the_phone_is_checked():
             clean_report(bad)
 
 
+def test_a_trick_given_back_later_is_in_the_issue():
+    """#262: the issue says when the other side gave some of a costly card's tricks back later."""
+    from bridge.feedback import _later, later_text
+
+    x = {"lost": 3, "later_back": {"card": "CK", "by": "W", "seat": "W", "trick": 3, "tricks": 1}}
+    assert later_text(x) == "; West gave 1 back at trick 3 with ♣K"
+    assert later_text({"lost": 1}) == ""
+    assert _later(x["later_back"]) == x["later_back"]
+    assert _later({"card": "Z9"}) is None and _later("text") is None and _later(None) is None
+
+
 def test_device_details_are_checked_and_shown_in_the_issue(tmp_path, monkeypatch):
     import io
     import json as _json

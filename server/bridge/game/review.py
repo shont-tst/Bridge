@@ -104,22 +104,24 @@ def _given_back(cards: list[dict], declarer: str) -> None:
 
 
 def _gave_back_later(cards: list[dict], declarer: str) -> None:
-    """A costly card still charged after `_given_back` whose trick the other side handed back a little later, by the
-    end of the next trick and before this side cost another, gets `later_back` (the card, who chose it and its trick).
-    Nothing is netted: the card was still the worse bet, but the review says why the result came out fine anyway
-    (for example, the ♦Q finesse lost and West's ♥5 at trick 8 gave the trick back)."""
+    """A costly card still charged after `_given_back` whose tricks the other side handed back later, with a costly
+    card of theirs before this side cost another, gets `later_back` (the card, who chose it, its trick, and `tricks`:
+    how many of this card's tricks it gave back). Nothing is netted: the card was still the worse bet, but the review
+    says why the result came out better anyway (for example, the ♦Q finesse lost and West's ♥5 at trick 8 gave the
+    trick back; or a discard cost 3 tricks and West's ♣K two tricks later gave one back, so 2 were lost on the board)."""
     for i, c in enumerate(cards):
-        if c["lost"] - c.get("back", 0) <= 0:
+        left = c["lost"] - c.get("back", 0)
+        if left <= 0:
             continue
         ours = same_side(c["seat"], declarer)
         for d in cards[i + 1:]:
-            if d["trick"] > c["trick"] + 1:
-                break
-            if d["lost"] - d.get("back", 0) <= 0:
+            gift = d["lost"] - d.get("back", 0)
+            if gift <= 0:
                 continue
             if same_side(d["seat"], declarer) == ours:
                 break
-            c["later_back"] = {"card": d["card"], "by": d["by"], "seat": d["seat"], "trick": d["trick"]}
+            c["later_back"] = {"card": d["card"], "by": d["by"], "seat": d["seat"], "trick": d["trick"],
+                               "tricks": min(left, gift)}
             break
 
 

@@ -188,14 +188,14 @@ def play_claim(play: Play) -> None:
     if play.current.cards:
         plan = trick_plan(play)
         if plan is None:
-            raise ValueError("the rest of the tricks aren't certain")
+            raise ValueError("The rest of the tricks aren't certain")
         while play.current.cards and not play.is_complete():
             seat = play.next_to_play
             play.play(plan[seat] if seat in plan else lowest(play))
     while not play.is_complete():
         line = claim_line(play)
         if line is None:
-            raise ValueError("the rest of the tricks aren't certain")
+            raise ValueError("The rest of the tricks aren't certain")
         lead, follow = line
         leader = play.next_to_play
         for i in range(4):

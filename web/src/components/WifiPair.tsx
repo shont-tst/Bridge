@@ -3,6 +3,7 @@ import qrcode from "qrcode-generator";
 import jsQR from "jsqr";
 import { deviceName } from "../connection";
 import { Invite, Join } from "../wifi";
+import Sheet from "./Sheet";
 
 /** Pairing two phones on a Wi-Fi with no internet (wifi.ts): each shows a QR code and scans the other's. */
 
@@ -83,22 +84,6 @@ function Camera({ cam }: { cam: { video: React.RefObject<HTMLVideoElement | null
   return cam.problem ? <p className="error">{cam.problem}</p> : <video ref={cam.video} className="scan" playsInline muted />;
 }
 
-function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
-  return (
-    <div className="sheet-backdrop" onClick={onClose}>
-      <div className="sheet wifi" onClick={(e) => e.stopPropagation()}>
-        <div className="sheet-top">
-          <h2>{title}</h2>
-          <button className="close" onClick={onClose} aria-label="Close">
-            ✕
-          </button>
-        </div>
-        {children}
-      </div>
-    </div>
-  );
-}
-
 const why = (e: unknown) => (e as Error)?.message || "That didn't work. Try again.";
 
 /** At a table on this phone: a partner on the same Wi-Fi joins it. */
@@ -127,7 +112,7 @@ export function WifiInvite({ onClose, onJoined }: { onClose: () => void; onJoine
   );
   useEffect(() => () => invite.current?.cancel(), []);
   return (
-    <Sheet title="Invite on Wi-Fi" onClose={onClose}>
+    <Sheet title="Invite on Wi-Fi" onClose={onClose} className="wifi">
       <p className="muted">
         For a partner on this Wi-Fi with no internet. On their phone, open the app and tap <b>Join on Wi-Fi</b>, then scan this.
       </p>
@@ -161,7 +146,7 @@ export function WifiJoin({ onClose, onJoined }: { onClose: () => void; onJoined:
   useEffect(() => () => join.current?.cancel(), []);
   const device = deviceName() || "device";
   return (
-    <Sheet title="Join on Wi-Fi" onClose={onClose}>
+    <Sheet title="Join on Wi-Fi" onClose={onClose} className="wifi">
       {mine ? (
         <>
           <p className="muted">Now let your partner's phone scan this.</p>

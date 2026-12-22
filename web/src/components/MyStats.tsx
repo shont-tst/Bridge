@@ -1,11 +1,14 @@
 import { useEffect, useState } from "react";
 import type { Account } from "../account";
-import { SEAT_NAME, contractLabel, signed } from "../cards";
-import type { Contract, ReplaySpec, Seat } from "../types";
+import { SEAT_NAME, contractLabel, overUnder, signed } from "../cards";
+import type { Contract, ReplaySpec, Seat, WeekNote } from "../types";
 import CheatSheetLink from "./CheatSheet";
 import { BiddingStatsInfo, DeclaringStatsInfo, DefenseStatsInfo, HelpUsedInfo, LevelInfo, ParInfo, SecondTableInfo } from "./Explain";
 import { SavedBoardPanel, type SavedRecord } from "./SavedBoard";
+import WeekCard from "./WeekNote";
 import SuitText from "./SuitText";
+import BackLink from "./BackLink";
+import { BackIcon, Chevron, Triangle } from "./Icons";
 
 interface Summary {
   boards: number;
@@ -122,7 +125,9 @@ function Row({ label, value, change }: { label: string; value: string | number; 
 function Change({ now, before, up = false }: { now: number | null; before: number | null | undefined; up?: boolean }) {
   if (now == null || before == null || Math.abs(now - before) < 0.05) return null;
   const better = up ? now > before : now < before;
-  return <span className={better ? "better" : "worse"}>{better ? " ▲ better" : " ▼ worse"}</span>;
+  return <span className={better ? "better" : "worse"}>{" "}
+      <Triangle down={!better} /> {better ? "better" : "worse"}
+    </span>;
 }
 
 function Trend({ points }: { points: Stats["trend"] }) {
@@ -183,12 +188,13 @@ function Level({ s }: { s: Stats }) {
   );
 }
 
-export default function MyStats({ account, onClose, back = "Lobby", onReplay, onPractice }: {
+export default function MyStats({ account, onClose, back = "Home", onReplay, onPractice, onWeek }: {
   account: Account;
   onClose: () => void;
   back?: string;
   onPractice?: () => void; // opens Learn & practice (from the home screen; at a table it's named, not linked)
   onReplay?: (spec: ReplaySpec) => void; // Play on from here, or Play this deal again, under a board's review
+  onWeek?: () => void; // the weekly note's practice puzzles
 }) {
   const [days, setDays] = useState(30);
   const [exclude, setExclude] = useState<Help[]>(loadExclude);
@@ -199,6 +205,11 @@ export default function MyStats({ account, onClose, back = "Lobby", onReplay, on
   const [err, setErr] = useState<string | null>(null);
 
   const call = account.call; // the same function while the token stays the same
+  // This week: one habit to work on from last week's mistakes, when there is one (server weekly.py)
+  const [week, setWeek] = useState<WeekNote | null>(null);
+  useEffect(() => {
+    call<{ week?: WeekNote }>("/api/me/puzzles").then((p) => setWeek(p.week ?? null), () => {});
+  }, [call]);
   useEffect(() => {
     const ex = exclude.map((h) => `&${h}=1`).join("");
     call<Stats>(`/api/me/stats?days=${days}${ex}`).then(setStats, (e) => setErr(e.message));
@@ -221,6 +232,15 @@ export default function MyStats({ account, onClose, back = "Lobby", onReplay, on
       },
       (e) => setErr(e.message),
     );
+  // a board the weekly note links to: opened like a row of the hand history
+  const showKey = (key: string) =>
+    account.call<SavedRecord>(`/api/me/boards/${encodeURIComponent(key)}`).then(
+      (rec) => {
+        setOpen({ row: { key, at: rec.finished_at ?? 0, board: rec.board, seat: rec.seat ?? "S" } as Row, rec });
+        window.scrollTo(0, 0);
+      },
+      (e) => setErr(e.message),
+    );
   const list = (rows ?? []).filter((r) => filter === "all" || r.role === filter); // until the new page arrives
 
   if (open) {
@@ -231,19 +251,17 @@ export default function MyStats({ account, onClose, back = "Lobby", onReplay, on
     const steps = (
       <span className="board-steps">
         <button className="link" disabled={!newer} onClick={() => newer && show(newer)}>
-          ‹ Newer
+          <BackIcon size={16} /> Newer
         </button>
         <button className="link" disabled={!older} onClick={() => older && show(older)}>
-          Older ›
+          Older <Chevron size={16} />
         </button>
       </span>
     );
     return (
       <div className="stats-page">
         <div className="stats-top board-nav">
-          <button className="link" onClick={() => setOpen(null)}>
-            ‹ Hand history
-          </button>
+          <BackLink to="Hand history" onClick={() => setOpen(null)} />
           {steps}
         </div>
         <SavedBoardPanel
@@ -268,9 +286,7 @@ export default function MyStats({ account, onClose, back = "Lobby", onReplay, on
   return (
     <div className="stats-page">
       <div className="stats-top">
-        <button className="link" onClick={onClose}>
-          ‹ {back}
-        </button>
+        <BackLink to={back} onClick={onClose} />
       </div>
       <div className="stats-cols">
         <section>
@@ -302,6 +318,7 @@ export default function MyStats({ account, onClose, back = "Lobby", onReplay, on
             </div>
           )}
           {stats && <Level s={stats} />}
+          {week && <WeekCard week={week} onBoard={(key) => void showKey(key)} onPractice={onWeek} />}
           {n && n.boards === 0 && (
             <p className="small muted-on-felt">
               No boards {exclude.length ? "left once those are excluded" : days ? "in the last 30 days" : "yet"}.
@@ -420,7 +437,7 @@ export default function MyStats({ account, onClose, back = "Lobby", onReplay, on
                     <span className="b">Bd {r.board}</span>
                     <span className="c">
                       <SuitText text={contractLabel(c)} />
-                      {c && <span className="pill">{result === 0 ? "made" : result > 0 ? `+${result}` : `down ${-result}`}</span>}
+                      {c && <span className="pill">{overUnder(result)}</span>}
                     </span>
                     <span className="s">
                       {signed(r.score)}

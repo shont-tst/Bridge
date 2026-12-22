@@ -7,6 +7,7 @@ export interface Prefs {
   dealAnimation: boolean;
   fourColour: boolean; // diamonds blue and clubs green, so each suit has its own color
   largeText: boolean; // bigger words and numbers everywhere except on the cards
+  reviewAll: boolean; // the review lists close calls, later guesses and unlucky cards too, not just mistakes
   table: Partial<Pick<Settings, RememberedKey>>; // the table settings last chosen, for the next new table (an account keeps its own)
 }
 
@@ -16,7 +17,7 @@ type RememberedKey = (typeof REMEMBERED)[number];
 
 const KEY = "bridge-prefs";
 const SYNC = "bridge-prefs-changed";
-const DEFAULTS: Prefs = { pointsDetail: false, dealAnimation: true, fourColour: false, largeText: false, table: {} };
+const DEFAULTS: Prefs = { pointsDetail: false, dealAnimation: true, fourColour: false, largeText: false, reviewAll: false, table: {} };
 
 function load(): Prefs {
   try {

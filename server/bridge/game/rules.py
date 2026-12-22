@@ -190,7 +190,7 @@ def rule_for(hands: dict[str, str], declarer: str, strain: str, play: list, i: i
         if len(trick) == 1:  # second to play, after an opponent's lead
             if led[1] in "KQJT" and rank_value(best) > rank_value(led) > rank_value(card):
                 return "cover_honor"
-            if led[1] not in "AKQJT" and rank_value(card) > rank_value(best) and best[1] not in "AKQJT":
+            if led[1] not in "AKQJT" and card[1] in "AKQJT" and best[1] not in "AKQJT":
                 return "second_hand_low"
         if len(trick) == 2 and led_seat == partner(seat):  # third, after partner's lead
             top = max(rank_value(x) for _, x in trick if x[0] == suit)
@@ -211,7 +211,7 @@ def rule_for(hands: dict[str, str], declarer: str, strain: str, play: list, i: i
     if not declaring and seat != dummy:
         mine = sum(1 for x in left[seat] if x[0] == suit)
         theirs = sum(1 for x in left[dummy] if x[0] == suit)
-        if theirs and theirs >= mine:
+        if theirs and theirs == mine:  # longer than dummy: one can go. Shorter: dummy's length can't be guarded
             return "keep_length"
     return None
 

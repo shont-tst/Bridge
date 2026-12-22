@@ -141,7 +141,7 @@ def test_a_trick_given_back_by_the_next_trick_is_noted_not_netted():
     _given_back(cards, "N")
     _gave_back_later(cards, "N")
     assert "back" not in cards[2] and "back" not in cards[6]
-    assert cards[2]["later_back"] == {"card": "H5", "by": "W", "seat": "W", "trick": 8}
+    assert cards[2]["later_back"] == {"card": "H5", "by": "W", "seat": "W", "trick": 8, "tricks": 1}
     assert "later_back" not in cards[6]  # the other side's card isn't noted against ours
 
 
@@ -158,6 +158,22 @@ def test_no_note_when_our_side_costs_another_trick_first():
     _gave_back_later(cards, "N")
     assert "later_back" not in cards[0]
     assert cards[2]["later_back"]["card"] == "H5"
+
+
+def test_part_of_a_trick_given_back_later_is_noted():
+    """A reported Board 5 (#262): South's ♣5 discard at trick 1 cost 3 tricks (13 with a ruff, 10 after it); West's
+    ♣K at trick 3 gave one back, so 11 made. The discard keeps its 3, with a note that 1 came back."""
+    from bridge.core.cards import Hand
+    from bridge.core.auction import Contract
+    from bridge.game.review import play_review
+
+    hands = {s: Hand.from_pbn(p) for s, p in zip("NESW", ("KQJ9.KT854.Q7.84", "T862.9.6.AQJ9732",
+                                                         ".J6.AKJT985432.5", "A7543.AQ732..KT6"))}
+    play = [("W", "SA"), ("N", "S9"), ("E", "S2"), ("S", "C5"), ("W", "HA"), ("N", "H4"), ("E", "H9"), ("S", "H6"),
+            ("W", "CK"), ("N", "C4"), ("E", "C2"), ("S", "D2")]
+    cards = play_review(hands, Contract(5, "D", "S"), play)["cards"]
+    assert cards[3]["lost"] == 3 and "back" not in cards[3]
+    assert cards[3]["later_back"] == {"card": "CK", "by": "W", "seat": "W", "trick": 3, "tricks": 1}
 
 
 def test_opener_passing_over_a_double_waits():

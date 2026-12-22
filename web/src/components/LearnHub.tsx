@@ -1,30 +1,24 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Account } from "../account";
-import type { ConventionInfo, LessonInfo } from "../types";
+import type { ConventionInfo, LessonInfo, WeekNote } from "../types";
 import { READY } from "../tutorial/lessons";
 import { useProgress } from "../tutorial/progress";
 import { CHEAT_SHEET } from "./CheatSheet";
 import ConventionPage from "./ConventionPage";
 import SuitText from "./SuitText";
+import { byGroup } from "../groups";
 import PuzzleIntro from "./PuzzleIntro";
+import { weekPractice } from "./WeekNote";
+import Sheet from "./Sheet";
+import BackLink from "./BackLink";
+import { Chevron } from "./Icons";
 
 // card play lessons, in the order the ☰ menu lists them (their on/off switches stay there)
 const CARD_PLAY: LessonInfo[] = [
   { id: "leads", title: "Opening leads", description: "Standard leads: top of a sequence, fourth best." },
   { id: "signals", title: "Signals", description: "Defenders signal with the spot cards they play." },
 ];
-
-const BackIcon = () => (
-  <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    <path d="M15 5l-7 7 7 7" />
-  </svg>
-);
-const Chevron = () => (
-  <svg className="chev" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    <path d="M9 5l7 7-7 7" />
-  </svg>
-);
 
 const Inside = ({ title, blurb, right }: { title: string; blurb: string; right?: React.ReactNode }) => (
   <>
@@ -39,24 +33,25 @@ const Inside = ({ title, blurb, right }: { title: string; blurb: string; right?:
   </>
 );
 
-const Row = ({ title, blurb, right, onClick, disabled }: { title: string; blurb: string; right?: React.ReactNode; onClick: () => void; disabled?: boolean }) => (
+const Row = ({ title, blurb, right, onClick, disabled, className = "" }: { title: string; blurb: string; right?: React.ReactNode; onClick: () => void; disabled?: boolean; className?: string }) => (
   <li>
-    <button className="tut-step hub-row" onClick={onClick} disabled={disabled}>
+    <button className={`tut-step hub-row ${className}`} onClick={onClick} disabled={disabled}>
       <Inside title={title} blurb={blurb} right={right} />
     </button>
   </li>
 );
 
 /** Learn & practice, from the home screen: Learn to play, Your mistakes, and every lesson with practice deals. */
-export default function LearnHub({ account, mistakes, mistakeKinds = {}, mistakeRules = {}, error, onClose, onLearn, onPuzzles, onStats, onPractice }: {
+export default function LearnHub({ account, mistakes, mistakeKinds = {}, mistakeRules = {}, week, error, onClose, onLearn, onPuzzles, onStats, onPractice }: {
   account: Account;
   mistakes: number; // Your mistakes waiting as puzzles
   mistakeKinds?: Record<string, number>; // the same by kind (PuzzleIntro)
   mistakeRules?: Record<string, number>; // card puzzles waiting by the rule of thumb they broke (server game/rules.py)
+  week?: WeekNote | null; // This week: the habit to work on from last week's mistakes (server weekly.py)
   error?: string | null;
   onClose: () => void;
   onLearn: () => void; // Learn to play
-  onPuzzles?: (kind?: string) => void; // Your mistakes (signed in only): every kind, only one, or one rule ("rule:<id>")
+  onPuzzles?: (kind?: string) => void; // Your mistakes (signed in only): every kind, only one, one rule ("rule:<id>"), or "week"
   onStats?: () => void; // My stats (signed in only)
   onPractice: (id: string) => void; // a bot table on this lesson
 }) {
@@ -69,13 +64,19 @@ export default function LearnHub({ account, mistakes, mistakeKinds = {}, mistake
   useEffect(() => {
     // bidding lessons on the base system, then the conventions that have one
     Promise.all([fetch("/api/lessons").then((r) => r.json()), fetch("/api/conventions").then((r) => r.json())])
-      .then(([l, c]: [LessonInfo[], ConventionInfo[]]) => setBidding([...l, ...c.filter((x) => x.lesson && !x.core)]))
+      .then(([l, c]: [LessonInfo[], ConventionInfo[]]) => {
+        // in the conventions' groups and order, a group's lessons on the base system first
+        const convs = c.filter((x) => x.lesson && !x.core);
+        const groups = [...new Set(convs.map((x) => x.group ?? ""))];
+        const rest = l.filter((x) => !groups.includes(x.group ?? ""));
+        setBidding([...groups.flatMap((g) => [...l.filter((x) => (x.group ?? "") === g), ...convs.filter((x) => (x.group ?? "") === g)]), ...rest]);
+      })
       .catch(() => {});
     fetch("/api/rules").then((r) => r.json()).then(setRules).catch(() => {});
   }, []);
   const [wide, setWide] = useState(false);
   useEffect(() => {
-    const on = () => setWide(window.innerWidth >= 700 && window.innerHeight >= 560);
+    const on = () => setWide(window.innerWidth >= 640 && window.innerHeight >= 540);
     on();
     window.addEventListener("resize", on);
     return () => window.removeEventListener("resize", on);
@@ -88,11 +89,7 @@ export default function LearnHub({ account, mistakes, mistakeKinds = {}, mistake
   return (
     <div className={`app tut ${wide ? "wide" : ""}`}>
       <div className="topbar">
-        <button className="icon tut-back" aria-label="Back" onClick={onClose}>
-          <BackIcon />
-        </button>
-        <span className="boardinfo">Learn &amp; practice</span>
-        <span style={{ width: 34 }} />
+        <BackLink to="Home" onClick={onClose} />
       </div>
       <div className="tut-page">
         <h2>Learn &amp; practice</h2>
@@ -100,6 +97,15 @@ export default function LearnHub({ account, mistakes, mistakeKinds = {}, mistake
         <ul className="tut-steps hub">
           {onStats && <Row title="My stats" blurb="Your level, and where you gain or lose points." onClick={onStats} />}
           <Row title="Learn to play" blurb="Seven short steps for beginners." right={steps} onClick={onLearn} />
+          {onPuzzles && week && week.own + week.new > 0 && (
+            <Row
+              className="week-row"
+              title={`This week: ${week.title.charAt(0).toLowerCase()}${week.title.slice(1)}`}
+              blurb={`${week.count} of your ${week.total} mistakes last week. ${weekPractice(week)}`}
+              right={<span className="hub-count">{week.own + week.new}</span>}
+              onClick={() => onPuzzles("week")}
+            />
+          )}
           {onPuzzles && (
             <Row
               title="Your mistakes"
@@ -117,10 +123,21 @@ export default function LearnHub({ account, mistakes, mistakeKinds = {}, mistake
               <Inside title="Cheat sheet" blurb="The whole bidding system on one page." />
             </a>
           </li>
-          {bidding.map((t) => (
-            <Row key={t.id} title={t.title} blurb={t.description} onClick={() => open(t.id)} />
-          ))}
         </ul>
+        {byGroup(bidding).map(([group, list]) => (
+          <div key={group}>
+            {group && (
+              <h4 className="hub-group">
+                <SuitText text={group} />
+              </h4>
+            )}
+            <ul className="tut-steps hub">
+              {list.map((t) => (
+                <Row key={t.id} title={t.title} blurb={t.description} onClick={() => open(t.id)} />
+              ))}
+            </ul>
+          </div>
+        ))}
         <h3 className="hub-h">Card play</h3>
         <ul className="tut-steps hub">
           {CARD_PLAY.map((t) => (
@@ -146,63 +163,52 @@ export default function LearnHub({ account, mistakes, mistakeKinds = {}, mistake
       </div>
       {intro && onPuzzles &&
         createPortal(
-          <div className="sheet-backdrop" onClick={() => setIntro(false)}>
-            <div className="sheet" onClick={(e) => e.stopPropagation()}>
-              <PuzzleIntro
-                total={mistakes}
-                kinds={mistakeKinds}
-                onStart={(kind) => {
-                  setIntro(false);
-                  onPuzzles(kind);
-                }}
-                onBack={() => setIntro(false)}
-              />
-            </div>
-          </div>,
+          <Sheet back={{ to: "Learn & practice", onClick: () => setIntro(false) }} onClose={() => setIntro(false)}>
+            <PuzzleIntro
+              total={mistakes}
+              kinds={mistakeKinds}
+              onStart={(kind) => {
+                setIntro(false);
+                onPuzzles(kind);
+              }}
+            />
+          </Sheet>,
           document.body,
         )}
       {rule &&
         createPortal(
-          <div className="sheet-backdrop" onClick={() => setRule(null)}>
-            <div className="sheet" onClick={(e) => e.stopPropagation()}>
-              <ConventionPage
-                id={rule}
-                rule
-                home
-                back="Learn & practice"
-                practicing={false}
-                waiting={onPuzzles ? mistakeRules[rule] ?? 0 : 0}
-                onPractice={
-                  onPuzzles
-                    ? () => {
-                        setRule(null);
-                        onPuzzles(`rule:${rule}`);
-                      }
-                    : undefined
-                }
-                onBack={() => setRule(null)}
-              />
-            </div>
-          </div>,
+          <Sheet back={{ to: "Learn & practice", onClick: () => setRule(null) }} onClose={() => setRule(null)}>
+            <ConventionPage
+              id={rule}
+              rule
+              home
+              practicing={false}
+              waiting={onPuzzles ? mistakeRules[rule] ?? 0 : 0}
+              onPractice={
+                onPuzzles
+                  ? () => {
+                      setRule(null);
+                      onPuzzles(`rule:${rule}`);
+                    }
+                  : undefined
+              }
+            />
+          </Sheet>,
           document.body,
         )}
       {lesson &&
         createPortal(
-          <div className="sheet-backdrop" onClick={() => setLesson(null)}>
-            <div className="sheet" onClick={(e) => e.stopPropagation()}>
-              <ConventionPage
-                id={lesson}
-                home
-                back="Learn & practice"
-                practicing={false}
-                onPractice={() => {
-                  setLesson(null);
-                  onPractice(lesson);
-                }}
-                onBack={() => setLesson(null)}
-              />
-            </div>
-          </div>,
+          <Sheet back={{ to: "Learn & practice", onClick: () => setLesson(null) }} onClose={() => setLesson(null)}>
+            <ConventionPage
+              id={lesson}
+              home
+              practicing={false}
+              onPractice={() => {
+                setLesson(null);
+                onPractice(lesson);
+              }}
+            />
+          </Sheet>,
           document.body,
         )}
     </div>

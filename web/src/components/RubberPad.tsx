@@ -2,7 +2,10 @@ import { SUIT_SYMBOL } from "../cards";
 import type { RubberLine } from "../types";
 import SuitText from "./SuitText";
 
-/** A We/They score pad: bonuses above the line, the points towards game below it, a rule under each game. */
+/** What a line is for, as the app writes contracts: "4SX down 2" from the server is "4♠X −2". */
+const what = (l: RubberLine) => l.what.replace(/^(\d)([CDHSN])/, (_, n, s) => `${n}${SUIT_SYMBOL[s]}`).replace(/ down (\d+)$/, " −$1");
+
+/** A We/They score pad: bonuses above the line, the points toward game below it, a rule under each game. */
 export default function RubberPad({ lines, gameEnds, we, finished }: {
   lines: RubberLine[];
   gameEnds: number[]; // a game ended after this many lines
@@ -13,7 +16,7 @@ export default function RubberPad({ lines, gameEnds, we, finished }: {
   const entry = (l: RubberLine, i: number) => (
     <li key={i}>
       <b>{l.points}</b> <span className="what">
-        <SuitText text={l.what.replace(/^(\d)([CDHSN])/, (_, n, s) => `${n}${SUIT_SYMBOL[s]}`)} />
+        <SuitText text={what(l)} />
       </span>
     </li>
   );

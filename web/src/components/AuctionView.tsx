@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { SEAT_NAME, callLabel, isRed } from "../cards";
+import { SEAT_NAME, callLabel, hcpLabel, isRed } from "../cards";
 import type { AuctionEntry, Seat } from "../types";
 import BidWhy from "./BidWhy";
 import SuitText from "./SuitText";
@@ -64,11 +64,7 @@ export default function AuctionView({ auction, dealer, turn, room, board }: {
           <div>
             <SuitText text={sel.meaning.text} />
           </div>
-          {sel.meaning.hcp && (
-            <div className="muted">
-              HCP {sel.meaning.hcp[0]}–{sel.meaning.hcp[1]}
-            </div>
-          )}
+          {hcpLabel(sel.meaning) && <div className="muted">{hcpLabel(sel.meaning)}</div>}
         </div>
       )}
     </div>

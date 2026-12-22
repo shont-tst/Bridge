@@ -49,7 +49,7 @@ export default function Friends({ account, view, onPlay, onJoin }: {
     setOpen(null);
     account
       .call("/api/friends/remove", { id })
-      .then(() => setMsg(request ? `Friend request to ${name} cancelled` : `${name} is no longer your friend`))
+      .then(() => setMsg(request ? `Friend request to ${name} canceled` : `${name} is no longer your friend`))
       .catch((e) => setMsg(e.message));
   };
   // Tapping a name opens a line under it to remove that friend (or cancel a request), so it can't happen by accident

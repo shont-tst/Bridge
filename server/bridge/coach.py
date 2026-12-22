@@ -157,6 +157,14 @@ def _review(review: dict | None, seat: str, asked_calls: dict | None = None,
               **({"you_asked_first": _asked(asked_calls[b["index"]])}
                  if asked_calls and b.get("seat") == seat and b.get("index") in asked_calls else {})}
              for b in review.get("bidding") or []]
+    for row, b in zip(calls, review.get("bidding") or []):
+        real = (b.get("outcome") or {}).get("real")
+        if real and real.get("deals"):
+            row["played_out"] = {"deals": real["deals"],
+                                 "table_contract": contract_text(real["mine"]["contract"]),
+                                 "table_contract_made": real["mine"]["made"],
+                                 "system_contract": contract_text(real["system"]["contract"]),
+                                 "system_contract_made": real["system"]["made"]}
     play = review.get("play") or {}
     cards = []
     for i, c in enumerate(play.get("cards") or []):
@@ -167,6 +175,9 @@ def _review(review: dict | None, seat: str, asked_calls: dict | None = None,
                "dd_tricks_lost": c["lost"], "dd_best": [card(x) for x in c.get("best") or []]}
         if c.get("why"):
             row["why"] = why_text(c["why"])
+        if lb := c.get("later_back"):
+            row["given_back_later"] = {"by": SEAT[lb["seat"]], "card": card(lb["card"]), "trick": lb["trick"],
+                                       "tricks_given_back": lb.get("tricks") or c["lost"] - c.get("back", 0)}
         if asked_cards and i in asked_cards and c["by"] == seat:
             row["you_asked_first"] = _asked(asked_cards[i])
         o = c.get("odds")
@@ -246,6 +257,13 @@ def _second(rec: dict, seat: str) -> dict | None:
              "imps_for_you": out["imps"]}
     if out.get("bidding_imps") is not None:
         sheet["bidding_imps"], sheet["play_imps"] = out["bidding_imps"], out.get("play_imps")
+    if a := out.get("average"):
+        sheet["replays"] = [{"their_contract": contract_text(r.get("contract")) or "Passed out",
+                             "their_result": f"made {r.get('tricks', 0)} tricks" if r.get("contract") else None,
+                             "imps_for_you": r.get("imps")} for r in out.get("runs") or []]
+        sheet["average_imps_for_you"] = a["imps"]
+        if a.get("bidding_imps") is not None:
+            sheet["average_bidding_imps"], sheet["average_play_imps"] = a["bidding_imps"], a.get("play_imps")
     return sheet
 
 
@@ -306,7 +324,7 @@ def board_sheet(rec: dict, seat: str | None = None) -> dict:
         out["scoring_note"] = ("Rubber scoring. your_score is this board's points on the pad, with no game bonus until "
                                "the rubber ends. Par and your_score_for_par score the board the same way as each "
                                "other: game and part-score bonuses on the board, with the part score already below "
-                               "the line counting towards game (with 60 on, 2♥ made is a game).")
+                               "the line counting toward game (with 60 on, 2♥ made is a game).")
     return out
 
 
@@ -368,11 +386,14 @@ def hint_sheet(hint: dict) -> dict:
     if hint.get("odds"):
         out["odds"] = [f"{card(o['card'])} {goal} the contract on {o['pct']}% of {hint.get('samples')} layouts"
                        for o in hint["odds"]]
-    if hint.get("extra"):  # making is about equal, so the hint went by one trick more
-        out["one_trick_more"] = [f"{card(o['card'])} takes {hint['extra']['label'].lower()} on {o['pct']}% of layouts"
-                                 if hint["extra"]["label"][0].isdigit() else
+    extra = hint.get("extra")
+    if extra and extra.get("more", True):  # making is about equal, so the hint went by one trick more
+        out["one_trick_more"] = [f"{card(o['card'])} takes {extra['label'].lower()} on {o['pct']}% of layouts"
+                                 if extra["label"][0].isdigit() else
                                  f"{card(o['card'])} sets it two down on {o['pct']}% of layouts"
-                                 for o in hint["extra"]["odds"]]
+                                 for o in extra["odds"]]
+    elif extra:  # the goal is out of reach, so the hint went by the most tricks the side can still count on
+        out["goal_out_of_reach"] = [f"{card(o['card'])} loses no trick on {o['pct']}% of layouts" for o in extra["odds"]]
     if hint.get("why"):
         out["why"] = why_text(hint["why"])
     return out

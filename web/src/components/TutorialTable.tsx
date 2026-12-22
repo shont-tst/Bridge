@@ -4,6 +4,7 @@ import { SUIT_SYMBOL, callLabel, contractLabel } from "../cards";
 import { BIDDING_HANDS, STEPS } from "../tutorial/lessons";
 import type { RoomState, RubberLine, Seat } from "../types";
 import SuitText from "./SuitText";
+import Sheet from "./Sheet";
 
 /** The step a finished table step hands back to Learn to play, which opens its "done" page. */
 export const TUTORIAL_DONE_KEY = "bridge-tutorial-done";
@@ -143,31 +144,26 @@ export function TutorialTable({ state, me, onStop, send }: { state: RoomState; m
     const over = t.phase !== "bidding";
     if (over && playing !== board && !(t.phase === "done" && t.contract)) {
       sheet = (
-        <div className="sheet-backdrop">
-          <div className="sheet tut-again" role="dialog">
-            <div className="sheet-top">
-              <h2>{t.contract ? "The auction is over" : "All four passed"}</h2>
-            </div>
-            <p>
-              <SuitText text={t.contract ? `The contract is ${contractLabel(t.contract)}.` : "Nobody opened, so the hand is thrown in."} />
-            </p>
-            <p className="muted">
-              <SuitText text={TIPS[hand - 1]} />
-            </p>
-            <div className="sheet-actions tut-endbtns">
-              {t.contract && t.phase === "playing" && <button onClick={() => setPlaying(board)}>Play it out</button>}
-              {last ? (
-                <button className="primary" onClick={finish}>
-                  Finish step
-                </button>
-              ) : (
-                <button className="primary" onClick={() => send({ type: t.phase === "done" ? "next_board" : "skip" })}>
-                  Next hand
-                </button>
-              )}
-            </div>
+        <Sheet title={t.contract ? "The auction is over" : "All four passed"} className="tut-again">
+          <p>
+            <SuitText text={t.contract ? `The contract is ${contractLabel(t.contract)}.` : "Nobody opened, so the hand is thrown in."} />
+          </p>
+          <p className="muted">
+            <SuitText text={TIPS[hand - 1]} />
+          </p>
+          <div className="sheet-actions tut-endbtns">
+            {t.contract && t.phase === "playing" && <button onClick={() => setPlaying(board)}>Play it out</button>}
+            {last ? (
+              <button className="primary" onClick={finish}>
+                Finish step
+              </button>
+            ) : (
+              <button className="primary" onClick={() => send({ type: t.phase === "done" ? "next_board" : "skip" })}>
+                Next hand
+              </button>
+            )}
           </div>
-        </div>
+        </Sheet>
       );
     }
     if (t.phase === "done" && last && t.contract) line = "That's the last bidding hand.";
@@ -194,43 +190,36 @@ export function TutorialTable({ state, me, onStop, send }: { state: RoomState; m
     const q = qs[quiz.at];
     const pick = (o: string) => setQuiz({ ...quiz, picked: o, right: quiz.right + (o === q.answer ? 1 : 0) });
     sheet = (
-      <div className="sheet-backdrop">
-        <div className="sheet tut-again" role="dialog">
-          <div className="sheet-top">
-            <h2>
-              Score pad quiz · {quiz.at + 1} of {qs.length}
-            </h2>
-          </div>
-          <p>
-            <b>{q.q}</b>
-          </p>
-          <div className="tut-choices">
-            {q.options.map((o) => (
-              <button
-                key={o}
-                className={`chip ${quiz.picked && o === q.answer ? "right" : quiz.picked === o ? "wrong" : ""}`}
-                disabled={!!quiz.picked}
-                onClick={() => pick(o)}
-              >
-                {o}
+      <Sheet title={`Score pad quiz · ${quiz.at + 1} of ${qs.length}`} className="tut-again">
+        <p>
+          <b>{q.q}</b>
+        </p>
+        <div className="tut-choices">
+          {q.options.map((o) => (
+            <button
+              key={o}
+              className={`chip ${quiz.picked && o === q.answer ? "right" : quiz.picked === o ? "wrong" : ""}`}
+              disabled={!!quiz.picked}
+              onClick={() => pick(o)}
+            >
+              {o}
+            </button>
+          ))}
+        </div>
+        {quiz.picked && <p className="muted">{quiz.picked === q.answer ? "Right. " : "Not quite. "}{q.why}</p>}
+        <div className="sheet-actions tut-endbtns">
+          {quiz.picked &&
+            (quiz.at + 1 < qs.length ? (
+              <button className="primary" onClick={() => setQuiz({ at: quiz.at + 1, picked: null, right: quiz.right })}>
+                Next question
+              </button>
+            ) : (
+              <button className="primary" onClick={() => { setQuiz(null); setQuizDone(true); }}>
+                Done
               </button>
             ))}
-          </div>
-          {quiz.picked && <p className="muted">{quiz.picked === q.answer ? "Right. " : "Not quite. "}{q.why}</p>}
-          <div className="sheet-actions tut-endbtns">
-            {quiz.picked &&
-              (quiz.at + 1 < qs.length ? (
-                <button className="primary" onClick={() => setQuiz({ at: quiz.at + 1, picked: null, right: quiz.right })}>
-                  Next question
-                </button>
-              ) : (
-                <button className="primary" onClick={() => { setQuiz(null); setQuizDone(true); }}>
-                  Done
-                </button>
-              ))}
-          </div>
         </div>
-      </div>
+      </Sheet>
     );
   }
 

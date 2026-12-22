@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { REMEMBERED, usePrefs } from "../prefs";
-import type { Settings, TableBrief } from "../types";
+import type { Settings, TableBrief, WeekNote } from "../types";
 import { cancelled, passkeyName, type Account, type Friend, type FriendsView } from "../account";
 import type { Session } from "../connection";
 import { afterQuit, botsHere, forgetTable, keptBrief, keptTableClosed, offlineReady, serverAnswers, warmEngine } from "../offline";
@@ -15,6 +15,8 @@ import SettingsPanel from "./SettingsPanel";
 import UpdateBanner from "./UpdateBanner";
 import WhatsNew from "./WhatsNew";
 import { APP_NAME } from "../site";
+import BackLink from "./BackLink";
+import { CloseIcon, MenuIcon } from "./Icons";
 
 const WifiJoin = lazy(() => import("./WifiPair").then((m) => ({ default: m.WifiJoin }))); // its QR reader is large
 
@@ -60,12 +62,17 @@ export default function Lobby({ onJoin, notice, account, friends, onAccount, onL
   const [puzzles, setPuzzles] = useState(0);
   const [puzzleKinds, setPuzzleKinds] = useState<Record<string, number>>({}); // the same by kind of mistake
   const [puzzleRules, setPuzzleRules] = useState<Record<string, number>>({}); // card puzzles by the rule they broke
+  const [week, setWeek] = useState<WeekNote | null>(null); // This week: the habit to work on (server weekly.py)
   const call = account.call;
   useEffect(() => {
-    if (!user) return setPuzzles(0);
+    if (!user) {
+      setWeek(null);
+      return setPuzzles(0);
+    }
     let off = false;
-    call<{ waiting: number; kinds?: Record<string, number>; rules?: Record<string, number> }>("/api/me/puzzles").then((p) => {
+    call<{ waiting: number; kinds?: Record<string, number>; rules?: Record<string, number>; week?: WeekNote }>("/api/me/puzzles").then((p) => {
       if (off) return;
+      setWeek(p.week ?? null);
       setPuzzles(p.waiting);
       setPuzzleKinds(p.kinds ?? {});
       setPuzzleRules(p.rules ?? {});
@@ -290,7 +297,7 @@ export default function Lobby({ onJoin, notice, account, friends, onAccount, onL
   };
   const menuButton = (
     <button className="icon menu-btn" onClick={openMenu} aria-label="Menu">
-      ☰
+      <MenuIcon />
     </button>
   );
   // on the body, not in the lobby, so the lobby's own label styles stay out of the sheet
@@ -372,7 +379,7 @@ export default function Lobby({ onJoin, notice, account, friends, onAccount, onL
         <div className="site-notice" role="status">
           <span>{siteNotice.text}</span>
           <button className="close" aria-label="Hide" onClick={hideNotice}>
-            ✕
+            <CloseIcon />
           </button>
         </div>
       )}
@@ -401,7 +408,7 @@ export default function Lobby({ onJoin, notice, account, friends, onAccount, onL
         </button>
         {user && !urlRoom && (
           <button disabled={busy} onClick={() => create(false)} title="A new table your partner joins with its code">
-            New
+            New table
           </button>
         )}
       </div>
@@ -421,6 +428,7 @@ export default function Lobby({ onJoin, notice, account, friends, onAccount, onL
         mistakes={puzzles}
         mistakeKinds={puzzleKinds}
         mistakeRules={puzzleRules}
+        week={user ? week : null}
         error={err}
         onClose={() => {
           setErr(null);
@@ -463,6 +471,9 @@ export default function Lobby({ onJoin, notice, account, friends, onAccount, onL
   if (accounts && mode !== "start")
     return (
       <div className="lobby">
+        <div className="lobby-top">
+          <BackLink to="Home" onClick={() => setMode("start")} />
+        </div>
         {crest}
         {mode === "signup" ? (
           <>
@@ -494,9 +505,6 @@ export default function Lobby({ onJoin, notice, account, friends, onAccount, onL
             </button>
           </>
         )}
-        <button className="ghost" onClick={() => setMode("start")}>
-          Back
-        </button>
         {err && <div className="error">{err}</div>}
       </div>
     );

@@ -296,3 +296,33 @@ def test_hint_goes_by_one_trick_more_when_making_is_about_equal(monkeypatch):
     layouts["CJ"] = [5.0] * 6 + [2.0] * 4
     h = table_mod.card_hint(view, None)
     assert h["card"] == "CK" and "extra" not in h
+
+
+def test_hint_goes_by_losing_no_trick_when_the_goal_is_out_of_reach(monkeypatch):
+    """A reported board 6 (#275): no card could beat 3♦ (1-4% each), and the hint chose a low club on that noise while
+    the review called it a mistake: ♣A kept every trick the defense could take far more often. When no card reaches
+    the goal half the time, the hint ranks by losing no trick, the review's test, and shows those odds."""
+    from types import SimpleNamespace
+
+    import bridge.game.table as table_mod
+    from bridge.bots.card_play import CardChoice
+
+    # the defense needs 3 more tricks; each layout's value is its tricks, plus 1 when it reaches 3
+    layouts = {"C3": [4.0] * 2 + [1.0] * 58 + [0.0] * 40, "CA": [2.0] * 90 + [1.0] * 10, "DJ": [1.0] * 60 + [0.0] * 40}
+    made = {"C3": 2, "CA": 0, "DJ": 0}
+    scores = {c: sum(v) / 100 for c, v in layouts.items()}
+    monkeypatch.setattr(table_mod, "choose_card",
+                        lambda *a, **k: CardChoice("C3", scores, 100, "best average", made, layouts))
+    monkeypatch.setattr(table_mod, "_need", lambda view: 3)
+    view = SimpleNamespace(seat="N", declarer="E", contract=SimpleNamespace(level=3), signals=None)
+    h = table_mod.card_hint(view, None)
+    assert h["card"] == "CA"
+    # the most tricks on each layout: 3 (the low club) twice, then 2 (♣A) 88 times, then 1 (♣A)
+    assert h["odds"] == [{"card": "CA", "pct": 0}, {"card": "C3", "pct": 2}]
+    assert h["extra"] == {"label": "Loses no trick", "more": False,
+                          "odds": [{"card": "CA", "pct": 98}, {"card": "C3", "pct": 2}]}
+
+    made["C3"] = 60  # beating it is a real chance with the low club: the goal decides
+    layouts["C3"] = [4.0] * 60 + [0.0] * 40
+    h = table_mod.card_hint(view, None)
+    assert h["card"] == "C3" and "extra" not in h

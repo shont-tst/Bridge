@@ -3,11 +3,27 @@
 // says so (then the minor starts again at 0). NEWS: one entry per day,
 // newest first, about the last 5 days, dated by the day it was published in Pacific time. Each entry lists the changes a player would notice in plain words, features
 // first and a bare "Bug fixes." (or "Bug and UI fixes.") last (don't spell out what was fixed or small UI tweaks).
-export const VERSION = "3.0";
+export const VERSION = "3.23";
 
 import { CHEAT_SHEET_HTML } from "./components/CheatSheet";
 
 export const NEWS: [string, string[]][] = [
+  ["December 22, 2026", [
+    "Support for iPhone Duo.",
+    "Bidding, bug, UI and security fixes.",
+  ]],
+  ["December 21, 2026", [
+    "<b>Gerber with a major suit:</b> a new option in the menu's conventions. Once hearts or spades are agreed, 4♣ asks for aces and 5♣ for kings, so you can still stop in five when kings are missing.",
+    "Bug fixes.",
+  ]],
+  ["December 20, 2026", [
+    "<b>Steadier reviews:</b> the second table is now played 5 times and averaged, and calls that cost show how both contracts did when played out on deals like yours.",
+    "<b>This week:</b> My stats picks one habit to work on from last week's mistakes, with practice puzzles from your hands and new deals.",
+  ]],
+  ["December 19, 2026", [
+    "<b>Smarter bidding:</b> with a very long suit after they overcall, the bots now jump in it.",
+    "<b>Calmer review:</b> the review now shows only mistakes and calls that cost, each with what to do next time. Tick a box to see close calls and unlucky cards too.",
+  ]],
   ["December 12, 2026", [
     "<b>Smarter bidding:</b> takeout doubles over weak twos, and the doubler bids again with a strong hand.",
   ]],

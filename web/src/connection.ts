@@ -203,6 +203,8 @@ export function useRoom(session: Session | null, onSession: (s: Session) => void
         } else if (msg.type === "your_board") {
           keepBoard(msg.user, msg.rec); // played at the table on your partner's phone, for your account
         } else if (msg.type === "work") {
+          // only the server hands out work, never another phone on the Wi-Fi: the job runs as code here
+          if (s.local || s.wifi) return;
           // this player's own hint, odds or second table, worked out here for the server (server/bridge/game/offload.py)
           const id = msg.id;
           void deviceWork(String(msg.job)).then(
@@ -210,7 +212,7 @@ export function useRoom(session: Session | null, onSession: (s: Session) => void
             () => {}, // the server does it after a while
           );
         } else if (msg.type === "carry") {
-          keepCarry(sessionRef.current!.room, msg.snap);
+          if (!s.local && !s.wifi) keepCarry(sessionRef.current!.room, msg.snap);
         } else if (msg.type === "pong") {
           // the server has moved on since the last update this phone got: one went missing, so ask for the table again
           if (typeof msg.rev === "number" && msg.rev > revRef.current) ws.send('{"type":"sync"}');

@@ -156,3 +156,15 @@ def test_saved_boards_get_rules_and_guesses_once(tmp_path):
     assert saved[1]["review"]["filled"] == 1 and (c.get("rule") == "second_hand_low" or c["odds"].get("guess"))
     assert "filled" not in saved[2]["review"]
     assert asyncio.run(backfill.fill_reviews(accounts, pause=0)) == 0  # done once: not scanned again
+
+
+def test_no_length_tag_when_dummy_is_longer():
+    # East, out of spades, holds two diamonds against dummy's four: keeping them guards nothing
+    hands = {"N": "432.432.AKQJ.432", "E": ".JT987.43.JT9876", "S": "AKQJ.AKQ.65.AKQ5", "W": "T98765.65.T987.2"}
+    assert rule_for(hands, "S", "N", [("W", "ST"), ("N", "S2"), ("E", "D3")], 2, "H7") is None
+
+
+def test_second_hand_low_needs_an_honor_played():
+    hands = {"N": "A32.432.AKQ2.432", "E": "K95.JT98.43.JT98", "S": "QJT.AKQ.65.AKQ65", "W": "8764.765.JT987.7"}
+    assert rule_for(hands, "S", "N", [("N", "S2"), ("E", "S9")], 1, "S5") is None
+    assert rule_for(hands, "S", "N", [("N", "S2"), ("E", "SK")], 1, "S5") == "second_hand_low"

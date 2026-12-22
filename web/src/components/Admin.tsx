@@ -3,6 +3,7 @@ import { adminDownload, cancelled, lastSeen, withFaceId, type Account } from "..
 import { SEAT_NAME, callLabel } from "../cards";
 import type { Seat } from "../types";
 import SuitText from "./SuitText";
+import BackLink from "./BackLink";
 
 /** The Admin page, for the site's owner only (the server refuses everyone else): players, tables, suggestions,
  * backups, abuse and a notice for everyone. Removing or restoring anything asks for Face ID again. */
@@ -25,7 +26,7 @@ const when = (t?: number | null) =>
 const day = (t?: number | null) => (t ? new Date(t * 1000).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : "–");
 const kb = (n: number) => (n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
 
-export default function Admin({ account, onClose, back = "Lobby" }: { account: Account; onClose: () => void; back?: string }) {
+export default function Admin({ account, onClose, back = "Home" }: { account: Account; onClose: () => void; back?: string }) {
   const [tab, setTab] = useState<Tab>("players");
   // Each tab's newest answer, kept by tab: a slow answer for a tab you tapped away from must not replace the one
   // you're looking at (it used to, leaving the new tab on "Loading…" for good).
@@ -78,9 +79,7 @@ export default function Admin({ account, onClose, back = "Lobby" }: { account: A
   return (
     <div className="stats-page admin">
       <div className="stats-top">
-        <button className="link" onClick={onClose}>
-          ‹ {back}
-        </button>
+        <BackLink to={back} onClick={onClose} />
       </div>
       <div className="stats-head">
         <h2>Admin</h2>
@@ -381,7 +380,7 @@ function Tables({ data, busy, run, post, sure }: Props) {
       <div className="admin-box">
         <b>Table limit</b>
         <span className="small muted-on-felt">
-          {`New tables can't be started while ${data.limit} are in use (${live} now), so the ones in play stay quick. You can always start one.`}
+          {`New tables can't be started while ${data.limit} are in use (${live} now), so the ones in play stay quick. You can always start one. Guests get at most half, and one player at most 2.`}
         </span>
         {data.suggest && <SuggestedLimit s={data.suggest} limit={limit} use={setLimit} />}
         <div className="row">
@@ -420,7 +419,7 @@ function Tables({ data, busy, run, post, sure }: Props) {
               from {i.by} · {i.code} · {i.kind === "device" ? "" : i.sent ? `sent ${when(i.sent)} · ` : i.made ? "made but not sent yet · " : ""}until {when(i.expires)}
             </small>
           </div>
-          <button className="small" disabled={busy} onClick={() => run(post("/api/admin/invites/cancel", { code: i.code }), "Cancelled.")}>
+          <button className="small" disabled={busy} onClick={() => run(post("/api/admin/invites/cancel", { code: i.code }), "Canceled.")}>
             Cancel
           </button>
         </div>
@@ -479,6 +478,12 @@ function JobStrip({ data }: { data: Bucket[] }) {
       )}
     </svg>
   );
+}
+
+// Spare-time work still to do, as the server counts it now: " Still waiting: Real play for costly calls, 12."
+function waitingLine(waiting?: Record<string, number>): string {
+  const left = Object.entries(waiting ?? {}).filter(([, n]) => n > 0);
+  return left.length ? ` Still waiting: ${left.map(([j, n]) => `${j}, ${n}`).join("; ")}.` : "";
 }
 
 // Each background job in the range, with when it first and last ran: "Backup, Nov 25 at 7:31 PM".
@@ -643,6 +648,7 @@ function Load({ data, account }: { data: any; account: Account }) {
             {jobRuns(rows).length
               ? `Jobs that share the processor with the tables: ${jobRuns(rows).join("; ")}.`
               : "No background jobs ran. Jobs like catching up on saved boards or a backup share the processor with the tables."}
+            {waitingLine(data.waiting)}
           </p>
           <h3>Memory in use</h3>
           <Bars data={b} value={(x) => x.mem} line={m?.mem_limit ?? undefined} label="Memory the server used, with its limit" unit=" MB" />
@@ -652,6 +658,18 @@ function Load({ data, account }: { data: any; account: Account }) {
           </p>
         </>
       )}
+      <h3>Server errors</h3>
+      <p className="small muted-on-felt">
+        {`${data.errors.rows.length ? "Since" : "None since"} the server started, ${when(data.errors.since)}.`}
+      </p>
+      {data.errors.rows.map((e: { what: string; count: number; last: number }) => (
+        <div key={e.what} className="admin-row">
+          <div>
+            <b>{e.what}</b>
+            <small>{`${e.count === 1 ? "Once," : `${e.count} times, last`} ${when(e.last)}`}</small>
+          </div>
+        </div>
+      ))}
       <h3>Speed check</h3>
       {m && <p className="small muted-on-felt">{processorLine(m)}</p>}
       <SpeedHistory checks={data.speed ?? []} />

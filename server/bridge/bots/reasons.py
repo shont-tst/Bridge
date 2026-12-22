@@ -13,6 +13,8 @@ coach) fills in its own way ("Bot East", a player's name, "East").
 from __future__ import annotations
 
 from ..bidding.context import Ctx
+from ..bidding.evaluation import Eval
+from ..bidding.shows import short_pts
 from ..core.cards import SEATS, next_seat, partner, rank_value, same_side
 from .card_play import _need
 from .sampler import shown_voids
@@ -254,10 +256,20 @@ def _range(lo: int, hi: int) -> str:
     return f"{lo}+ HCP" if hi >= 37 else f"{lo}–{hi} HCP"
 
 
-def _misfit(shows, hand, short_only: bool = False) -> str | None:
+def _misfit(shows, hand, short_only: bool = False, trump: str = "N") -> str | None:
     """What a call shows that this hand only just misses, in words, or None. Only a near miss is worth saying (2 HCP
     or one card): "not 2♣, you'd need 19 HCP" next to a pass on 5 tells the player nothing."""
-    lo, hi = shows.hcp
+    if shows.points:  # a raise counts short suits, so its HCP range doesn't say what the hand misses
+        lo, hi = shows.points
+        trump = max(shows.lengths, key=lambda s: shows.lengths[s][0], default=trump)  # a cue bid names another suit
+        have = Eval(hand).support_points(trump)
+        if not lo <= have <= hi:
+            if have < lo - NEAR_HCP or have > hi + NEAR_HCP or short_only and have > hi:
+                return None
+            return f"{short_pts((lo, hi)).replace('-', '–')}, and you have {have}"
+        lo, hi = 0, 37
+    else:
+        lo, hi = shows.hcp
     if not lo <= hand.hcp <= hi:
         if hand.hcp < lo - NEAR_HCP or hand.hcp > hi + NEAR_HCP or short_only and hand.hcp > hi:
             return None
@@ -297,7 +309,7 @@ def bid_reason(engine, hand, before, call: str, rule) -> dict | None:
             if c in ("X", "XX") or call != "P" and c[1] != call[1]:
                 break
             try:
-                miss = _misfit(r.meaning(ctx, c), hand, short_only=call == "P")
+                miss = _misfit(r.meaning(ctx, c), hand, short_only=call == "P", trump=c[1:] or "N")
             except (IndexError, KeyError, TypeError, ValueError):
                 miss = None
             if miss:

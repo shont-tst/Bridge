@@ -156,6 +156,37 @@ class RateLimit:
         self.app = app
         self.limiter = limiter
 
+    async def _counted(self, scope, receive, send):
+        """Runs the app, counting the request's bytes as they arrive: one sent in pieces needn't say its size."""
+        got, stopped, answered = 0, False, False
+
+        async def counted():
+            nonlocal got, stopped
+            if stopped:
+                return {"type": "http.disconnect"}
+            msg = await receive()
+            got += len(msg.get("body") or b"")
+            if got > MAX_BODY:
+                stopped = True
+                if not answered:
+                    await send({"type": "http.response.start", "status": 413,
+                                "headers": [(b"content-type", b"application/json"), (b"connection", b"close")]})
+                    await send({"type": "http.response.body", "body": b'{"detail":"That request is too large."}'})
+                return {"type": "http.disconnect"}
+            return msg
+
+        async def answer(msg):
+            nonlocal answered
+            if not stopped:
+                answered = True
+                await send(msg)
+
+        try:
+            await self.app(scope, counted, answer)
+        except Exception:
+            if not stopped:  # once it's refused, the app only sees the visitor gone
+                raise
+
     async def __call__(self, scope, receive, send):
         if scope["type"] not in ("http", "websocket"):
             return await self.app(scope, receive, send)
@@ -178,11 +209,11 @@ class RateLimit:
                 await send({"type": "http.response.body", "body": b'{"detail":"That request is too large."}'})
                 return
             if ok:
-                return await self.app(scope, receive, send)
+                return await self._counted(scope, receive, send)
             await send({"type": "http.response.start", "status": 429,
                         "headers": [(b"content-type", b"application/json"), (b"retry-after", b"60")]})
             await send({"type": "http.response.body",
-                        "body": b'{"detail":"Too many requests. Please wait a minute and try again."}'})
+                        "body": b'{"detail":"Too many requests. Wait a minute and try again."}'})
             return
         if not ok or not self.limiter.open_socket(who):
             await send({"type": "websocket.close", "code": 1008})

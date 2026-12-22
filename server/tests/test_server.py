@@ -434,7 +434,7 @@ def test_third_phone_picks_a_seat_and_a_fourth_watches():
             st = drain_until(d, lambda s: s["watching"])
             assert st["you"] is None and not any(st["table"]["hands"].values())  # only what all can see
             d.send_json({"type": "call", "call": "P"})
-            assert d.receive_json() == {"type": "error", "message": "take a seat to play"}
+            assert d.receive_json() == {"type": "error", "message": "Take a seat to play"}
 
 
 def test_version_is_the_built_clients(tmp_path, monkeypatch):

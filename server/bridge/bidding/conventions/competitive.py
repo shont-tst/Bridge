@@ -7,7 +7,7 @@ from ...core.cards import SUITS
 from ..context import Ctx
 from ..evaluation import Eval
 from ..rules import Convention, Rule, cheapest, level_needed
-from ..shows import shows
+from ..shows import short_pts, shows
 
 NAMES = {"S": "spades", "H": "hearts", "D": "diamonds", "C": "clubs"}
 MIN_OVERCALL = {1: 8, 2: 10, 3: 13, 4: 15}
@@ -49,7 +49,7 @@ def _nt_overcall_ok(ev, ctx, c):
     lvl = _last_level(ctx)
     if c == "1N":
         return lvl == 1 and ev.balanced and 15 <= ev.hcp <= 18 and ev.stoppers(their_suits(ctx))
-    # 2NT/3NT over a weak two or pre-empt: natural, strong
+    # 2NT/3NT over a weak two or preempt: natural, strong
     return int(c[0]) == lvl + (1 if lvl >= 2 else 0) and lvl >= 2 and 16 <= ev.hcp <= 21 and \
         ev.semi_balanced and ev.stoppers(their_suits(ctx)) and c == cheapest(ctx, "N")
 
@@ -238,13 +238,13 @@ def _advance_choice(ev: Eval, ctx: Ctx) -> str:
         if ev.balanced and stop and ev.hcp <= 15 and "3N" in ctx.legal:
             return "3N"
         cue = cheapest(ctx, theirs[0]) if theirs else None
-        if cue:
+        if cue and int(cue[0]) <= 4:  # any higher and it would commit us to a slam
             return cue
     if 11 <= ev.hcp <= 12 and stop and not majors4 and "2N" in ctx.legal:
         return "2N"
     if 9 <= ev.hcp <= 12 and best in ("H", "S") and ev.len(best) >= 4 and \
             level_needed(ctx, best) == 3:
-        return f"4{best}"  # over a pre-empt: no room to jump, so bid the game
+        return f"4{best}"  # over a preempt: no room to jump, so bid the game
     if 9 <= ev.hcp <= 12 and best and ev.len(best) >= 4 and cheapest(ctx, best):
         b = cheapest(ctx, best)
         jump = f"{int(b[0]) + 1}{best}"
@@ -277,7 +277,9 @@ def _advance_meaning(ctx: Ctx, c: str):
         return shows(f"Game: 13+ with 6+ {NAMES[s]}", (10, 37), **{s: 6})
     if base and int(c[0]) > int(base[0]):
         return shows(f"Jump: 9-12 HCP, 4+ {NAMES[s]}", (9, 12), **{s: 4})
-    if c[0] in "345":  # forced to the 3, 4 or 5 level (over a pre-empt): there was no room to jump or bid notrump
+    if ctx.last_bid[0] == "4":  # over a four-level opening there is no room to cue bid, so it can be a good hand too
+        return shows(f"Longest unbid suit ({NAMES[s]}), any strength", **{s: 3})
+    if c[0] in "345":  # forced to the 3, 4 or 5 level (over a preempt): there was no room to jump or bid notrump
         return shows(f"0-12 HCP, longest unbid suit ({NAMES[s]})", (0, 12), **{s: 3})
     return shows(f"0-8 HCP, longest unbid suit ({NAMES[s]})", (0, 8), **{s: 3})
 
@@ -386,10 +388,13 @@ def _advance_overcall_meaning(ctx: Ctx, c: str):
     if not is_bid(c):
         return shows("Penalty")
     if c[1] == y:
-        return shows(f"Raise: support for {NAMES[y]}", (5, 12), **{y: 3})
+        if int(c[0]) >= GAME_LEVEL[y]:  # on points, or on trump length to crowd them
+            return shows(f"Raise to game: support for {NAMES[y]}", (5, 12), points=(0, 37), **{y: 3})
+        rng = (6, 10) if _is_weak_jump(ctx, oc) else (0, 12) if _is_reopening(ctx, oc) else (0, 9)
+        return shows(f"Raise: support for {NAMES[y]}, {short_pts(rng)}", (5, 12), points=rng, **{y: 3})
     if c[1] in ctx.opp_suits:
-        return shows(f"Cue bid: 10+ with support for {NAMES[y]}", (10, 37), forcing=True,
-                     artificial=True, **{y: 3})
+        return shows(f"Cue bid: support for {NAMES[y]}, {short_pts((10, 37))}", (10, 37), forcing=True,
+                     artificial=True, points=(10, 37), **{y: 3})
     if c[1] == "N":
         if int(oc[0]) == 1:
             return {"1": shows("9-12 with a stopper", (9, 12)),
@@ -408,7 +413,7 @@ def _overcaller_after_cue(ctx: Ctx) -> bool:
     pc = ctx.partner_calls
     mine = [c for c in ctx.my_calls if c != "P"]
     return (len(mine) == 1 and is_bid(mine[0]) and mine[0][1] != "N" and pc and is_bid(pc[-1])
-            and pc[-1][1] in ctx.opp_suits and ctx.calls[-2][0] == ctx.partner)
+            and pc[-1][1] in ctx.opp_suits and pc[-1][1] != mine[0][1] and ctx.calls[-2][0] == ctx.partner)
 
 
 def _overcaller_after_cue_ok(ev, ctx, c):
@@ -489,7 +494,28 @@ def _resp_interference_choice(ev: Eval, ctx: Ctx) -> str:
         cue = cheapest(ctx, their_call[1])  # game values but no natural bid: cue bid
         if cue:
             return cue
-    return "P"
+    return _long_suit_jump(ev, ctx) or "P"
+
+
+def _long_suit_jump(ev: Eval, ctx: Ctx) -> str | None:
+    """Too weak for a new suit, but a 7+ card suit of my own (not partner's or theirs) and 5+ HCP: jump in it to play,
+    higher the longer it is (7 cards the 3 level, 8 the 4 level, 9 or more game), always at least a jump so it can't be
+    read as the forcing new suit, and never past game. A reported board (#261): 1♥ (3♣) with ten diamonds and 9 HCP
+    passed, and 5♦ made 13 tricks. A double-dummy sweep where this replaced a pass: +2.0 IMPs a time over 80,000 deals,
+    and bid through whole auctions +2.8."""
+    if ev.hcp < 5:
+        return None
+    o, theirs = ctx.since_open[0][1], their_suits(ctx)
+    for s in ev.longest_suits():
+        if s in theirs or s == o or ev.len(s) < 7:
+            continue
+        b = cheapest(ctx, s)
+        if b is None:
+            return None
+        game, cheap = GAME_LEVEL[s], int(b[0])
+        lvl = max(min(game, ev.len(s) - 4), min(game, cheap + 1))
+        return f"{lvl}{s}" if lvl >= cheap and f"{lvl}{s}" in ctx.legal else None
+    return None
 
 
 def _penalty_double_ok(ev: Eval, ctx: Ctx) -> bool:
@@ -589,8 +615,11 @@ def _opener_after_negative_meaning(ctx: Ctx, c: str):
         return shows("Penalty: long, strong trumps in their suit")
     if c[1] == "N":
         return shows("Balanced with a stopper in their suit", (12, 18), balanced=True)
+    if c == cheapest(ctx, o):  # also what's left with no fit, no stopper and no second suit to show
+        n = 5 if o in "HS" else 3
+        return shows(f"Rebid: usually 6+ {NAMES[o]}, or nothing else to bid", (12, 15), light=10, **{o: n})
     if c[1] == o:
-        return shows(f"Rebid: 6+ {NAMES[o]}", (12, 18), light=10, **{o: 6})
+        return shows(f"Jump rebid: 6+ {NAMES[o]}, extra values", (15, 18), light=13, **{o: 6})
     b = cheapest(ctx, c[1])
     jump = int(c[0]) - int(b[0]) if b else 0
     rng = (12, 15) if jump <= 0 else (16, 18) if jump == 1 else (19, 21)
@@ -626,17 +655,24 @@ def _resp_interference_meaning(ctx: Ctx, c: str):
         # a single raise is 6-9 (6-10 in a minor), a jump 10-12, game 10+ (Fable review: opener read the limit
         # raise as anything from 6 to 15 and passed it with game values)
         b = cheapest(ctx, o)
+        if o in "CD" and c == b:
+            return shows(f"Raise of partner's {NAMES[o]}: 6-10 HCP", (6, 10), **{o: 3})
         if c == b:
-            return shows(f"Raise of partner's {NAMES[o]}: 6-9 points", (6, 10), **{o: 3})
+            return shows(f"Raise of partner's {NAMES[o]}: {short_pts((6, 9))}", (6, 10), points=(6, 9), **{o: 3})
         if b and int(c[0]) == int(b[0]) + 1 and int(c[0]) <= 3:
-            return shows(f"Jump raise of partner's {NAMES[o]}: 10-12 points", (10, 12), **{o: 3})
-        return shows(f"Raise of partner's {NAMES[o]} to game", (10, 15), **{o: 3})
+            return shows(f"Jump raise of partner's {NAMES[o]}: {short_pts((10, 12))}", (10, 12), points=(10, 12),
+                         **{o: 3})
+        return shows(f"Raise of partner's {NAMES[o]} to game: {short_pts((10, 37))}", (10, 15), points=(10, 37),
+                     **{o: 3})
     if c[1] == "N":
         return shows("Natural with a stopper", {"1": (8, 10), "2": (11, 12)}.get(c[0], (13, 18)))
     if c[1] in their_suits(ctx):
         return shows("Cue bid: 13+ HCP, game forcing, asks partner to describe", (13, 37),
                      game_forcing=True, artificial=True)
     lvl = int(c[0])
+    b = cheapest(ctx, c[1])
+    if b and (lvl > int(b[0]) or lvl >= 4):
+        return shows(f"Long {NAMES[c[1]]}: 7+, to play", (5, 11), signoff=True, **{c[1]: 7})
     return shows(f"New suit: 5+ {NAMES[c[1]]}" if lvl >= 2 else f"New suit: 4+ {NAMES[c[1]]}",
                  (10 if lvl >= 2 else 6, 37), forcing=True, **{c[1]: 5 if lvl >= 2 else 4})
 
@@ -790,7 +826,8 @@ def _opener_rebid_over_them_meaning(ctx: Ctx, c: str):
     game = lvl >= GAME_LEVEL[s]
     rng = (19, 21) if game else (16, 18) if jump else (15, 18) if lvl == 3 else (12, 15)
     if s == p:
-        return shows(f"Support for {NAMES[s]}", rng, **{s: 3 if ctx.partner_info.min_len(s) >= 5 else 4})
+        return shows(f"Support for {NAMES[s]}: {short_pts(rng)}", rng, points=rng,
+                     **{s: 3 if ctx.partner_info.min_len(s) >= 5 else 4})
     if s == o:
         return shows(f"Rebid: 6+ {NAMES[s]}", rng, light=rng[0] - 2, **{s: 6})
     return shows(f"New suit: {4 if lvl == 1 else 5}+ {NAMES[s]}", (12, 18), light=10, **{s: 4 if lvl == 1 else 5})
@@ -837,7 +874,7 @@ def _doubler_after_advance_meaning(ctx: Ctx, c: str):
     if s == p:
         jump = lvl > int((cheapest(ctx, s) or c)[0])
         rng = (22, 37) if lvl >= GAME_LEVEL[s] else (17, 21) if jump else (14, 21)
-        return shows(f"Support for {NAMES[s]}", rng, **{s: 4})
+        return shows(f"Support for {NAMES[s]}: {short_pts(rng)}", rng, points=rng, **{s: 4})
     return shows(f"Strong hand (17+) with 5+ {NAMES[s]}", (17, 37), **{s: 5})
 
 
@@ -894,7 +931,7 @@ def _doubler_rebid_meaning(ctx: Ctx, c: str):
     if s == p:
         least = level_needed(ctx, s)
         rng = (22, 37) if lvl >= GAME_LEVEL[s] else (19, 21) if lvl > least else (17, 18)
-        return shows(f"Strong hand with 4+ {NAMES[s]}", rng, **{s: 4})
+        return shows(f"Strong hand with 4+ {NAMES[s]}: {short_pts(rng)}", rng, points=rng, **{s: 4})
     return shows(f"Strong hand (17+) with 5+ {NAMES[s]}", (17, 37), **{s: 5})
 
 

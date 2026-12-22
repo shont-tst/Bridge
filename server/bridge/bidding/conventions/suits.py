@@ -9,7 +9,7 @@ from ...core.cards import SUITS
 from ..context import Ctx
 from ..evaluation import Eval
 from ..rules import Convention, Rule, level_needed, seq
-from ..shows import shows
+from ..shows import short_pts, shows
 
 ONE_SUITS = {"1C", "1D", "1H", "1S"}
 NAMES = {"S": "spades", "H": "hearts", "D": "diamonds", "C": "clubs"}
@@ -197,14 +197,15 @@ RESP = [
                               game_forcing=True, **{c[1]: 5}),
          priority=75, prefer=lambda ev, ctx, c: -ev.len(c[1])),
     Rule("Single raise", partner_opened_one, lambda ctx: [f"2{opening_suit(ctx)}"], _single_raise_ok,
-         lambda ctx, c: (shows(f"Raise: 6-9 points, 3+ {NAMES[c[1]]}", (5, 10), **{c[1]: 3})
+         lambda ctx, c: (shows(f"Raise: {short_pts((6, 9))}, 3+ {NAMES[c[1]]}", (5, 10), points=(6, 9),
+                               **{c[1]: 3})
                          if c[1] in "HS" else
                          shows(f"Raise: 6-10 HCP, 4+ {NAMES[c[1]]}, no 4-card major", (6, 10),
                                S=(0, 3), H=(0, 3), **{c[1]: 4})),
          priority=70),
     Rule("Limit raise", partner_opened_one, lambda ctx: [f"3{opening_suit(ctx)}"], _limit_raise_ok,
-         lambda ctx, c: (shows(f"Limit raise: 10-12 points, 3+ {NAMES[c[1]]}", (9, 12),
-                               **{c[1]: 3})
+         lambda ctx, c: (shows(f"Limit raise: {short_pts((10, 12))}, 3+ {NAMES[c[1]]}", (9, 12),
+                               points=(10, 12), **{c[1]: 3})
                          if c[1] in "HS" else
                          shows(f"Limit raise: 11-12 HCP, 4+ {NAMES[c[1]]}", (11, 12),
                                S=(0, 3), H=(0, 3), **{c[1]: 4})),
@@ -280,7 +281,7 @@ OPENER_AFTER_RAISE = Rule(
     "Opener after a raise", _raise_situation,
     ["P", "3C", "3D", "3H", "3S", "3N", "4H", "4S"], _after_raise_ok,
     lambda ctx, c: (shows("Minimum, no game interest", signoff=True) if c == "P" else
-                    shows("Game try / invitation (16-18)", (16, 18), light=13) if c[0] == "3" and c != "3N"
+                    shows(f"Game try: {short_pts((16, 18))}", (16, 18), light=13, points=(16, 18)) if c[0] == "3" and c != "3N"
                     else shows("To play", signoff=True)), priority=70)
 
 
@@ -417,13 +418,17 @@ def _rebid_meaning(ctx: Ctx, c: str) -> "shows":
         jump = lvl - int(r[0])
         if (s in "HS" and lvl >= 4) or lvl >= 5:
             if r[0] == "2":  # partner's 2-level response already promised 11+
-                return shows(f"Raise to game: 15+, support for {NAMES[s]}", (15, 21),
+                return shows(f"Raise to game: {short_pts((15, 37))}, support for {NAMES[s]}", (15, 21),
+                             points=(15, 37),
                              **{s: 3 if s == "H" else 4})
-            return shows(f"Raise to game: 19-21, 4+ {NAMES[s]}", (17, 21), light=16, **{s: 4})
+            return shows(f"Raise to game: {short_pts((19, 37))}, 4+ {NAMES[s]}", (17, 21), light=16,
+                         points=(19, 37), **{s: 4})
         n = 3 if r == "2H" else 4  # a 2H response promises 5, so opener raises with 3 (see the fit test above)
         if jump == 1:
-            return shows(f"Raise: 13-15, {n}+ {NAMES[s]}", (12, 15), light=10, **{s: n})
-        return shows(f"Jump raise: 16-18, {n}+ {NAMES[s]}", (16, 18), light=14, **{s: n})
+            return shows(f"Raise: {short_pts((13, 15))}, {n}+ {NAMES[s]}", (12, 15), light=10,
+                         points=(13, 15), **{s: n})
+        return shows(f"Jump raise: {short_pts((16, 18))}, {n}+ {NAMES[s]}", (16, 18), light=14,
+                     points=(16, 18), **{s: n})
     if s == o:
         if (s in "HS" and lvl >= 4) or lvl >= 5:
             return shows(f"Game: 19-21 with long {NAMES[s]}", (17, 21), light=16, **{s: 6})
@@ -496,8 +501,8 @@ JACOBY_2NT_RULES = [
     Rule("Jacoby 2NT",
          lambda ctx: partner_opened_one(ctx) and opening_suit(ctx) in "HS" and not ctx.passed_hand,
          "2N", _jacoby_2n_ok,
-         lambda ctx, c: shows(f"Jacoby 2NT: 4+ {NAMES[opening_suit(ctx)]}, 13+ points, game forcing",
-                              (11, 37), game_forcing=True, artificial=True,
+         lambda ctx, c: shows(f"Jacoby 2NT: 4+ {NAMES[opening_suit(ctx)]}, {short_pts((13, 37))}, "
+                              "game forcing", (11, 37), points=(13, 37), game_forcing=True, artificial=True,
                               **{opening_suit(ctx): 4}),
          priority=72),
     Rule("Opener after Jacoby 2NT", _after_j2n, J2N_CALLS,

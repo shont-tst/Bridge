@@ -147,9 +147,85 @@ def test_family_code_lets_anyone_with_it_sign_up(client, monkeypatch):
     sign_up(client, "Robin", invite="gold spade")
 
 
+def face_id(client, token, key):
+    """Face ID again on the phone holding this token, as the app asks for before a passkey is added or removed."""
+    o = client.post("/api/me/confirm/options", headers=auth(token)).json()
+    return client.post("/api/me/confirm/verify", headers=auth(token),
+                       json={"challenge_id": o["challenge_id"], "credential": key.get(o["options"])})
+
+
+def device_code(client, token, key):
+    assert face_id(client, token, key).status_code == 200
+    return client.post("/api/me/device-link", headers=auth(token)).json()["code"]
+
+
+def test_adding_a_device_needs_face_id_on_that_phone(client):
+    avery, key = sign_up(client, "Avery")
+    h = auth(avery["token"])
+    r = client.post("/api/me/device-link", headers=h)
+    assert r.status_code == 403 and "Face ID" in r.json()["detail"]
+    pat, pats = sign_up(client, "Pat", invite=client.post("/api/me/invite", headers=h).json()["code"])
+    assert face_id(client, avery["token"], pats).status_code == 400  # someone else's passkey
+    assert client.post("/api/me/device-link", headers=h).status_code == 403
+    other = app_module.accounts.make_token(avery["user"]["id"], now=time.time() - 60)  # the same player's other phone
+    assert face_id(client, other, key).status_code == 200
+    assert client.post("/api/me/device-link", headers=h).status_code == 403  # Face ID there doesn't count here
+    assert device_code(client, avery["token"], key)
+
+
+def test_passkeys_are_listed_and_can_be_removed(client):
+    avery, key = sign_up(client, "Avery")
+    first = client.get("/api/me/passkeys", headers=auth(avery["token"])).json()
+    assert [(p["device"], p["used"]) for p in first] == [("", None)]
+    code = device_code(client, avery["token"], key)
+    new = SoftPasskey()
+    o = client.post("/api/auth/register/options", json={"name": "", "invite": code}).json()
+    lost = client.post("/api/auth/register/verify", json={
+        "challenge_id": o["challenge_id"], "credential": new.create(o["options"]), "device": "iPhone<b>!"}).json()
+    keys = client.get("/api/me/passkeys", headers=auth(avery["token"])).json()
+    assert [p["device"] for p in keys] == ["iPhoneb", ""] and keys[1]["used"]
+    waiting = device_code(client, avery["token"], key)
+
+    def remove(i, token):
+        return client.post("/api/me/passkeys/remove", json={"id": i}, headers=auth(token))
+    elsewhere = app_module.accounts.make_token(avery["user"]["id"], now=time.time() - 60)
+    assert remove(keys[1]["id"], elsewhere).status_code == 403  # not without Face ID
+    r = remove(keys[1]["id"], avery["token"])
+    assert r.status_code == 400 and "just used" in r.json()["detail"]  # there's always a way back in
+    r = remove(keys[0]["id"], avery["token"])
+    assert r.status_code == 200 and [p["id"] for p in r.json()["passkeys"]] == [keys[1]["id"]]
+    assert client.get("/api/me", headers=auth(r.json()["token"])).status_code == 200
+    assert client.get("/api/me", headers=auth(lost["token"])).status_code == 401  # signed out with it
+    assert client.get(f"/api/auth/signup?invite={waiting}").json()["device_link"] is False
+    o = client.post("/api/auth/login/options").json()
+    assert client.post("/api/auth/login/verify", json={"challenge_id": o["challenge_id"],
+                                                       "credential": new.get(o["options"])}).status_code == 400
+
+
+def test_another_players_passkey_cant_be_removed(client):
+    avery, key = sign_up(client, "Avery")
+    pat, _ = sign_up(client, "Pat", invite=client.post("/api/me/invite", headers=auth(avery["token"])).json()["code"])
+    pats = client.get("/api/me/passkeys", headers=auth(pat["token"])).json()[0]["id"]
+    face_id(client, avery["token"], key)
+    assert client.post("/api/me/passkeys/remove", json={"id": pats}, headers=auth(avery["token"])).status_code == 400
+    assert len(client.get("/api/me/passkeys", headers=auth(pat["token"])).json()) == 1
+
+
+def test_signing_out_other_phones_cancels_a_code_for_another_device(client):
+    avery, key = sign_up(client, "Avery")
+    code = device_code(client, avery["token"], key)
+    # even one already typed in on the other phone, with its Face ID still to come
+    o = client.post("/api/auth/register/options", json={"name": "", "invite": code}).json()
+    client.post("/api/me/sign-out-others", headers=auth(avery["token"]))
+    assert client.get(f"/api/auth/signup?invite={code}").json()["device_link"] is False
+    r = client.post("/api/auth/register/verify", json={"challenge_id": o["challenge_id"],
+                                                       "credential": SoftPasskey().create(o["options"])})
+    assert r.status_code == 400 and "no longer valid" in r.json()["detail"]
+
+
 def test_device_link_adds_a_second_passkey_to_the_same_account(client):
-    avery, _ = sign_up(client, "Avery")
-    code = client.post("/api/me/device-link", headers=auth(avery["token"])).json()["code"]
+    avery, key = sign_up(client, "Avery")
+    code = device_code(client, avery["token"], key)
     assert client.get(f"/api/auth/signup?invite={code}").json()["device_link"]
     android, _ = sign_up(client, "", invite=code)
     assert android["user"]["id"] == avery["user"]["id"]
@@ -611,8 +687,10 @@ def test_friends_list_puts_who_you_last_played_with_first(client):
 
 def test_boards_played_offline_reach_my_stats(client):
     me, _ = sign_up(client, "Avery")
-    rec = {"board": 1, "room": "HOME", "finished_at": 1763680000.5, "hands": {"N": "", "E": "", "S": "", "W": ""},
-           "seat": "S", "with": ["x", 3]}
+    hands = {s: ".".join(["AKQJT98765432" if i == n else "" for i in range(4)]) for n, s in enumerate("NESW")}
+    rec = {"board": 1, "room": "HOME", "finished_at": 1763680000.5, "hands": hands, "dealer": "N",
+           "vulnerability": "None", "calls": ["P"] * 4, "contract": None, "declarer_tricks": 0, "score_ns": 0,
+           "play": [], "seat": "S", "with": ["x", 3]}
     assert client.post("/api/me/offline-boards", json={"boards": [rec]}).status_code == 401
     r = client.post("/api/me/offline-boards", json={"boards": [rec]}, headers=auth(me["token"]))
     assert r.status_code == 200 and r.json() == {"saved": 1}

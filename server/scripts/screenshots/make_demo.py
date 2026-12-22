@@ -30,7 +30,7 @@ def main() -> None:
             p.update(device=None, device_name="")
         tables[name] = snap
     now = max(rec["finished_at"] for _, rec in boards) + 600
-    Path(out).write_text(json.dumps({"made": time.strftime("%Y-%m-%d"), "now": now, "review": {"board": review, "open": ["Cards that cost", "Second table"]}, "rows": rows,
+    Path(out).write_text(json.dumps({"made": time.strftime("%Y-%m-%d"), "now": now, "review": {"board": review, "open": ["Next time", "Second table"]}, "rows": rows,
                                      "tables": tables}, separators=(",", ":")))
     print(f"{out}: {len(boards)} boards")
 

@@ -10,6 +10,7 @@ from bridge.coach import board_sheet
 from bridge.connector import TOOLS
 from bridge.core.auction import Contract
 from bridge.core.cards import SEATS, deal_random
+from bridge.game.rules import RULES
 from bridge.game.second import add_split, second_table
 from bridge.stats import board_facts, stats_from_facts
 
@@ -42,18 +43,20 @@ PLAIN = {
     "went_down_when_makeable", "what", "working_on", "your_range_on_this_scale", "by_kind", "by_role",
     "cards_with_trumps", "counting_checks", "against_system", "auction_before", "boards_matching",
     "dd_tricks_in_contract", "final_contract", "system_area", "system_auction_from_here", "system_contract",
-    "your_call", "your_hand", "notes", "id", "at", "added",
+    "your_call", "your_hand", "notes", "id", "at", "added", "table_contract",
     "times", "trumps_out", "threw_winner", "ruffed_partners_winner",
     # current_board and app_hint
     "hands_you_can_see", "cards_left", "phase", "to_act", "your_turn", "current_trick", "last_trick", "tricks_won",
     "suggested_call", "suggested_card", "playing_for", "calls_you_may_make", "cards_you_may_play", "equally_good",
-    "one_trick_more",
+    "one_trick_more", "goal_out_of_reach",
 }
 VALUES = {"declarer", "defender", "dummy", "game", "slam", "suit", "notrump", "follow", "discard", "ruff", "other",
           "later lead", "opening lead", "part score", "NT",
           # the kinds of opening lead (patterns.py), whichever this deal happened to have
           "singleton", "trump lead", "underled an ace", "from ace-king", "top of a sequence", "from a doubleton",
-          "top of nothing", "fourth best", "low from an honor"}
+          "top of nothing", "fourth best", "low from an honor",
+          # the rules of thumb (game/rules.py), counted by id under your_mistakes' `rules`: a deal has any or none
+          *RULES}
 
 
 def keys(data, out=None) -> set[str]:
@@ -111,3 +114,23 @@ def test_every_my_stats_field_is_described():
     # the level's whole answer, once there are enough hands to work it out
     assert not undescribed("my_stats", {"level": {"level": 5, "low": 4, "high": 6, "declaring": 5, "defending": 5,
                                                   "hands": 40, "needed": 20}})
+
+
+def test_real_play_for_a_costly_call_is_in_the_board_review_and_described():
+    rec = _board_with_second_table()
+    real = {"v": 1, "deals": 30, "mine": {"contract": {"level": 6, "strain": "N", "declarer": "N", "doubled": 0},
+                                          "made": 11, "points": -50},
+            "system": {"contract": {"level": 5, "strain": "D", "declarer": "N", "doubled": 0}, "made": 28,
+                       "points": 400}}
+    rec["review"]["bidding"] = [{"index": 3, "seat": "N", "call": "6N", "system_call": "5D",
+                                 "outcome": {"system_contract": real["system"]["contract"], "real": real}}]
+    sheet = board_sheet(rec)
+    row = sheet["review"]["calls_off_system"][0]
+    assert row["played_out"] == {"deals": 30, "table_contract": "6NT by North", "table_contract_made": 11,
+                                 "system_contract": "5♦ by North", "system_contract_made": 28}
+    for tool in ("last_board_review", "board_review", "board_reviews"):
+        assert not undescribed(tool, sheet)
+
+
+def test_a_mistake_that_broke_a_rule_of_thumb_is_a_value_not_a_field():
+    assert not undescribed("coaching_overview", {"your_mistakes": {"rules": {r: 1 for r in RULES}}})

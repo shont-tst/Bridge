@@ -1,4 +1,4 @@
-import { SEAT_NAME, callLabel } from "../cards";
+import { SEAT_NAME, callLabel, hcpLabel } from "../cards";
 import type { AuctionEntry } from "../types";
 import Feedback from "./Feedback";
 import Info from "./Info";
@@ -25,12 +25,7 @@ export default function BidWhy({ entry, index, room, board, onClose }: { entry: 
       <p className="meaning">
         {entry.meaning.alert && <span className="badge">alert</span>}
         {entry.meaning.forcing && <span className="badge">forcing</span>} <SuitText text={entry.meaning.text} />
-        {entry.meaning.hcp && (
-          <span className="muted">
-            {" "}
-            · HCP {entry.meaning.hcp[0]}–{entry.meaning.hcp[1]}
-          </span>
-        )}
+        {hcpLabel(entry.meaning) && <span className="muted"> · {hcpLabel(entry.meaning)}</span>}
       </p>
       {why.rule && (
         <p>

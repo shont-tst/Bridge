@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { lastSeen, type Account, type Friend, type FriendsView } from "../account";
 import { APP_NAME } from "../site";
+import Sheet from "./Sheet";
 
 type Sent = "shown" | "notified" | "missed";
 
@@ -81,39 +82,31 @@ export default function InviteSheet({ account, view, room, onClose }: {
   };
 
   return (
-    <div className="sheet-backdrop" onClick={onClose}>
-      <div className="sheet invite-sheet" onClick={(e) => e.stopPropagation()}>
-        <div className="sheet-top">
-          <h2>Invite to game</h2>
-          <button className="close" onClick={onClose} aria-label="Close">
-            ✕
-          </button>
-        </div>
-        {friends.length > 0 && (
-          <>
-            <ul className="invite-list">
-              {friends.map((f) => (
-                <li key={f.id}>
-                  <span>
-                    <b>{f.name}</b>
-                    <small>{status(f)}</small>
-                  </span>
-                  {button(f)}
-                </li>
-              ))}
-            </ul>
-            {err && <p className="small invite-error">{err}</p>}
-            <h3>Anyone else</h3>
-          </>
-        )}
-        <p className="muted">Anyone can join with a link.</p>
-        <button className="share-btn" onClick={share}>
-          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M12 3v12M7.5 7.5 12 3l4.5 4.5M8 11H6v10h12V11h-2" />
-          </svg>
-          {copied ? "Link copied" : "Send a link"}
-        </button>
-      </div>
-    </div>
+    <Sheet title="Invite to game" onClose={onClose} className="invite-sheet">
+      {friends.length > 0 && (
+        <>
+          <ul className="invite-list">
+            {friends.map((f) => (
+              <li key={f.id}>
+                <span>
+                  <b>{f.name}</b>
+                  <small>{status(f)}</small>
+                </span>
+                {button(f)}
+              </li>
+            ))}
+          </ul>
+          {err && <p className="small invite-error">{err}</p>}
+          <h3>Anyone else</h3>
+        </>
+      )}
+      <p className="muted">Anyone can join with a link.</p>
+      <button className="share-btn" onClick={share}>
+        <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M12 3v12M7.5 7.5 12 3l4.5 4.5M8 11H6v10h12V11h-2" />
+        </svg>
+        {copied ? "Link copied" : "Send a link"}
+      </button>
+    </Sheet>
   );
 }

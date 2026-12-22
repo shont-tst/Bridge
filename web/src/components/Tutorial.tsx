@@ -18,6 +18,8 @@ import PlayingCard from "./PlayingCard";
 import SuitText from "./SuitText";
 import TrickArea from "./TrickArea";
 import UndoIcon from "./UndoIcon";
+import Sheet from "./Sheet";
+import BackLink from "./BackLink";
 
 const cardText = (c: string) => `${SUIT_SYMBOL[c[0]]}${rankLabel(c)}`;
 const sym = (s: string) => SUIT_SYMBOL[s];
@@ -32,16 +34,11 @@ function useSize() {
     window.addEventListener("resize", on);
     return () => window.removeEventListener("resize", on);
   }, []);
-  const wide = s.w >= 700 && s.h >= 560;
+  const wide = s.w >= 640 && s.h >= 540;
   const tiny = !wide && s.h < 700;
-  return { wide, tiny, short: wide && s.h < 900 };
+  return { wide, tiny, short: wide && s.h < 900, slim: wide && s.h < 720 };
 }
 
-const BackIcon = () => (
-  <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    <path d="M15 5l-7 7 7 7" />
-  </svg>
-);
 const Tick = ({ size = 16 }: { size?: number }) => (
   <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <path d="M5 12.5l4.5 4.5L19 7.5" />
@@ -51,7 +48,7 @@ const Tick = ({ size = 16 }: { size?: number }) => (
 type Screen = { kind: "games" } | { kind: "intro" } | { kind: "steps" } | { kind: "play"; step: number; hand: number; won: number; of: number } | { kind: "done"; step: number; won: number; of: number };
 
 /** Learn to play: a short course for beginners, played here in the app against simple bots. */
-export default function Tutorial({ account, onClose, onTable }: { account: Account; onClose: () => void; onTable: (step: number) => void }) {
+export default function Tutorial({ account, back, onClose, onTable }: { account: Account; back: string; onClose: () => void; onTable: (step: number) => void }) {
   const progress = useProgress(account);
   // back from a table step (6 or 7) that was finished there: show its "done" page
   const [backFrom] = useState(() => {
@@ -80,15 +77,14 @@ export default function Tutorial({ account, onClose, onTable }: { account: Accou
     return t?.text ?? null;
   };
 
-  const top = (title = "Learn to play") => (
-    <div className="topbar">
-      <button className="icon tut-back" aria-label="Back" onClick={screen.kind === "steps" || screen.kind === "games" && progress.games === null ? onClose : () => setScreen({ kind: "steps" })}>
-        <BackIcon />
-      </button>
-      <span className="boardinfo">{title}</span>
-      <span style={{ width: 34 }} />
-    </div>
-  );
+  const top = () => {
+    const first = screen.kind === "steps" || (screen.kind === "games" && progress.games === null);
+    return (
+      <div className="topbar">
+        <BackLink to={first ? back : "Learn to play"} onClick={first ? onClose : () => setScreen({ kind: "steps" })} />
+      </div>
+    );
+  };
 
   if (screen.kind === "games")
     return (
@@ -683,7 +679,7 @@ function HandPlay({ step, index, onNext, onStop, tipFor, sawTip }: {
   const [hinted, setHinted] = useState<string | undefined>();
   const [tip, setTip] = useState<string | null>(null);
   const [wrongCount, setWrongCount] = useState<number | null>(null);
-  const { wide, tiny, short } = useSize();
+  const { wide, tiny, short, slim } = useSize();
   const startedRef = useRef(false);
 
   const showTip = (when: TipWhen) => {
@@ -804,7 +800,7 @@ function HandPlay({ step, index, onNext, onStop, tipFor, sawTip }: {
 
   // sizes
   // the table's sizes; only the face-up steps, with all four hands showing, use smaller cards for the others
-  const table = wide ? (short ? SIZES.wideShort : SIZES.wide) : SIZES.phone;
+  const table = wide ? (slim ? SIZES.wideLower : short ? SIZES.wideShort : SIZES.wide) : SIZES.phone;
   const wh = ([w, h]: number[]) => ({ w, h });
   const mine = wh(table.hand);
   const other = g.faceUp ? (wide ? (short ? { w: 48, h: 67 } : { w: 58, h: 82 }) : tiny ? { w: 30, h: 42 } : { w: 38, h: 54 }) : wh(table.dummy);
@@ -875,7 +871,7 @@ function HandPlay({ step, index, onNext, onStop, tipFor, sawTip }: {
       : null;
 
   return (
-    <div className={`app tut ${wide ? "wide" : ""} ${tiny ? "tiny" : ""}`}>
+    <div className={`app tut ${wide ? "wide" : ""} ${tiny ? "tiny" : ""} ${slim ? "slim" : ""}`}>
       <div className="practice-bar tut-bar">
         <span>
           Step {step.n} of {STEPS.length} · {step.title} · Hand {index + 1} of {total}
@@ -888,7 +884,7 @@ function HandPlay({ step, index, onNext, onStop, tipFor, sawTip }: {
         <div className="tut-top">
           {!shown("N") && <div className="tut-topfan">{edgeFan("N", "top")}</div>}
           {label("N")}
-          {shown("N") && <Dummy cards={g.hands.N} trump={trumpFor} w={other.w} h={other.h} layout={wide && !g.faceUp ? "columns" : "row"} {...playFrom("N")} />}
+          {shown("N") && <Dummy cards={g.hands.N} trump={trumpFor} w={other.w} h={other.h} layout={wide && !slim && !g.faceUp ? "columns" : "row"} {...playFrom("N")} />}
         </div>
         <div className="tut-mid">
           {edgeFan("W", "left")}
@@ -1039,31 +1035,23 @@ function HandPlay({ step, index, onNext, onStop, tipFor, sawTip }: {
         </div>
       </div>
       {pending && (
-        <div className="sheet-backdrop" onClick={() => setPending(null)}>
-          <div className="sheet tut-again" role="dialog" onClick={(e) => e.stopPropagation()}>
-            <div className="sheet-top">
-              <h2>Not this time</h2>
-              <button className="close" aria-label="Close" onClick={() => setPending(null)}>
-                ✕
-              </button>
-            </div>
-            <p>
-              <SuitText text={pending.why} />
-            </p>
-            <div className="sheet-actions tut-endbtns">
-              <button onClick={() => {
-                  const p = pending;
-                  setPending(null);
-                  commit(p.seat, p.card);
-                }}>
-                Play it anyway
-              </button>
-              <button className="primary" onClick={() => setPending(null)}>
-                Try again
-              </button>
-            </div>
+        <Sheet title="Not this time" onClose={() => setPending(null)} className="tut-again">
+          <p>
+            <SuitText text={pending.why} />
+          </p>
+          <div className="sheet-actions tut-endbtns">
+            <button onClick={() => {
+                const p = pending;
+                setPending(null);
+                commit(p.seat, p.card);
+              }}>
+              Play it anyway
+            </button>
+            <button className="primary" onClick={() => setPending(null)}>
+              Try again
+            </button>
           </div>
-        </div>
+        </Sheet>
       )}
     </div>
   );

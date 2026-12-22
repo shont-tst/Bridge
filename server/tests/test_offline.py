@@ -244,3 +244,33 @@ def test_quitting_a_bot_table_ends_it_everywhere_and_a_table_with_people_goes_on
     # a table only on a phone (never here) ends by its seat, and nobody else's "HOME" table does
     asyncio.run(rooms.quit("HOME", "phone-seat"))
     assert rooms.was_closed("HOME", "phone-seat") and not rooms.was_closed("HOME", "other-seat")
+
+
+def test_a_table_from_a_phone_never_plays_for_another_account(monkeypatch, tmp_path):
+    """A table saved during a claim is scored as it is rebuilt: its board goes to whoever sent it, whatever account
+    the phone wrote on it."""
+    from bridge.core.cards import Hand
+    from bridge.game.table import Table
+    monkeypatch.setenv("BRIDGE_DATA_DIR", str(tmp_path))
+    room = Room("HOME")
+    room.update_settings(solo=True, scoring="duplicate", difficulty=1)
+    _, token = room.join("Pat", None, None, "victim")
+    room.new_board()
+    top = "AKQJT98765432"
+    room.table = t = Table(room.engine, 1, room.bot_seats(), room.bot, dealer="S", vulnerability="None", hands={
+        "S": Hand.from_pbn(f"{top}..."), "W": Hand.from_pbn(f".{top}.."), "N": Hand.from_pbn(f"..{top}."),
+        "E": Hand.from_pbn(f"...{top}")})
+    for seat, call in zip("SWNE", ["7S", "P", "P", "P"]):
+        t.make_call(seat, call)
+    while t.phase != "done":
+        s = t.play.next_to_play
+        t.play_card(t.controller_of(s), t.play.legal_cards(s)[0])
+    snap = room.snapshot()
+    snap["table"]["claiming"] = True
+    assert snap["players"]["S"]["user"] == "victim"
+    assert Rooms().carry_back(snap, token, None).finished == []  # sent by a guest: nobody's
+    assert [u for u, _ in Rooms().carry_back(snap, token, "u1").finished] == ["u1"]
+
+    rooms = Rooms()
+    rooms.park("u1", snap, token)
+    assert rooms.parked_room("u1")[1].players["S"].user == "u1"

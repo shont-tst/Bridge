@@ -53,6 +53,8 @@ On an iPad, from a demo account (the player and the bots' names are made up).
     worse bet at the time, by 25 points or more on the layouts you could see, with a link to the rule of thumb it
     broke when one fits), **Close call** (a little worse), **Needs a guess** (the better card needed a right guess
     later too) or **Unlucky** (a good bet that the cards beat). It also notes a trick the other side gave back.
+    By default only Mistakes are listed, and only calls that cost, your own led by what to do next time (a partner who
+    is a person gets a summary line of their own); a tick box (or a setting) shows the rest.
   - **Bidding:** every call that left the system, marked **Helped** or **Cost** in points, judged over many deals like
     this one, with a note such as "No harm this time" when this deal went the other way.
   - **Second table:** the same deal played again with the strongest bots in your seat and your partner's and the
@@ -110,7 +112,7 @@ locally and files no feedback issues.
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `PORT` | 8000 | HTTP port (Docker and `run.sh`) |
-| `BRIDGE_DATA_DIR` | `server/data` | Local storage (`bridge.db`, `history.jsonl`) when not on Azure |
+| `BRIDGE_DATA_DIR` | `server/data` | Local storage (`bridge.db`) when not on Azure |
 | `BRIDGE_APP_NAME` | Bridge | The name players see: page title, Home Screen, notifications, sign-in, AI coach |
 | `BRIDGE_TABLES_URL` | none | The Azure storage account to use |
 | `BRIDGE_ORIGIN` | none | The site's address, for passkeys, invite links, notifications and the Uptime check |
@@ -126,6 +128,7 @@ locally and files no feedback issues.
 | `BRIDGE_SOLVER_WORKERS` | one per CPU | Solver processes; normally left unset, since it follows the container's CPUs |
 | `BRIDGE_SECOND_BACKFILL` | 1 | Saved boards from before the second table get one, once, in the background; 0 skips it |
 | `BRIDGE_REVIEW_FILL` | 1 | Saved boards reviewed before Why lines, Needs a guess and rules of thumb get them, once, in the background (after the second tables); 0 skips it |
+| `BRIDGE_IDLE_WORK` | 1 | Spare-time work for reviews: reviews a restart cut off, second table replays, real play for costly calls and This week's new deals, whenever the server is otherwise idle; 0 turns it off |
 | `BRIDGE_RULES_RECHECK` | 1 | After a change of the bidding rules, saved boards' reviews are checked against them once, in the background; 0 skips it |
 | `BRIDGE_SPEED_DAILY` | 1 | The speed check runs after each start and daily at 4 AM Pacific, for the Admin Load tab; 0 skips it |
 | `BRIDGE_DDS_THREADS` | all cores | Cap the solver's threads (and memory) |
@@ -147,7 +150,10 @@ server/bridge/
   stats.py       My stats;  puzzles.py  Your mistakes;  admin.py  the Admin page;  load.py  table load
   connector.py, coach.py, trends.py, patterns.py   the AI coach (MCP)
   local.py       the game as the app runs it on the phone;  offline.py  the engine download
-  feedback.py    Feedback as GitHub issues;  backups.py  weekly backups
+  feedback.py    Feedback as GitHub issues;  backups.py  weekly backups;  errors.py  errors the server hit
+  idle.py        spare-time work: second table replays, real play for costly calls (game/realplay.py),
+                 This week's new deals
+  weekly.py      This week: the habit to work on;  drills.py  new deals for it
   store.py       storage (Azure Tables, or SQLite locally)
 server/offline/  the solver and parts of endplay built for the browser (dds/build.sh rebuilds them)
 server/tests/    the tests

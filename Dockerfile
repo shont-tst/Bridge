@@ -27,4 +27,7 @@ USER bridge
 WORKDIR /app/server
 EXPOSE 8000
 # --ws-max-size: a phone's messages are a few hundred bytes, so refuse anything over 64 KB
-CMD ["sh", "-c", "uvicorn bridge.app:app --host 0.0.0.0 --port ${PORT} --ws-max-size 65536"]
+# exec: the server itself gets the signal to stop when a new version goes live, so it saves every table and closes.
+# Without it the shell keeps the signal and the container is killed after 30 seconds, nothing saved. Requests still
+# running after 10 seconds are dropped, which leaves time to save.
+CMD ["sh", "-c", "exec uvicorn bridge.app:app --host 0.0.0.0 --port ${PORT} --ws-max-size 65536 --timeout-graceful-shutdown 10"]

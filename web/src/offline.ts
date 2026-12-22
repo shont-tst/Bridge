@@ -783,8 +783,10 @@ export async function sendBoards(token: string | null, userId: string | null): P
   const headers = { "Content-Type": "application/json", Authorization: `Bearer ${token}` };
   for (const b of boards) {
     const res = await fetch("/api/me/offline-boards", { method: "POST", headers, body: JSON.stringify({ boards: [b.rec] }) });
-    if (!res.ok) break;
-    sent++;
+    // a board the server can't read never holds up the others; it's tried again for a week, then let go
+    if (res.status === 400 && Date.now() / 1000 - (Number(b.rec?.finished_at) || 0) < 7 * 86400) continue;
+    if (!res.ok && res.status !== 400) break;
+    if (res.ok) sent++;
     write(BOARDS, read<{ user: string | null; rec: any }[]>(BOARDS, []).filter((x) => key(x.rec) !== key(b.rec)));
   }
   if (drops.length) {

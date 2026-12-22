@@ -122,7 +122,7 @@ class Auction:
     def add(self, call: str) -> None:
         call = normalize(call)
         if not self.is_legal(call):
-            raise ValueError(f"illegal call {call!r} after {self.calls}")
+            raise ValueError("That call isn't allowed now")
         self.calls.append(call)
 
     def contract(self) -> Contract | None:

@@ -1,6 +1,7 @@
 import { callLabel, cardLabel } from "../cards";
 import type { PuzzleAnswer } from "../types";
 import SuitText from "./SuitText";
+import Sheet from "./Sheet";
 
 const T = (text: string) => <SuitText text={text} />;
 const tricksOf = (n: number) => `${n} ${n === 1 ? "trick" : "tricks"}`;
@@ -27,7 +28,11 @@ function CardAnswer({ a, fromDummy }: { a: PuzzleAnswer; fromDummy: boolean }) {
     <>
       <p>
         {a.right ? (
-          <>At the table you played {T(cardLabel(a.original!))}{where}.</>
+          a.drill ? (
+            <>A tempting card here is {T(cardLabel(a.original!))}{where}.</>
+          ) : (
+            <>At the table you played {T(cardLabel(a.original!))}{where}.</>
+          )
         ) : (
           <>
             <span className="tag mistake">Mistake</span> You played {T(cardLabel(a.card!))}{where}.
@@ -107,57 +112,47 @@ export default function PuzzleSheet({ answer, last, fromDummy, onNext, onRetry, 
   const a = answer;
   const shown = a.kind === "card" ? cardLabel(a.right ? a.card! : a.better!) : callLabel(a.right ? a.call! : a.system_call!);
   return (
-    <div className="sheet-backdrop" onClick={onClose}>
-      <div className="sheet puzzle-sheet" role="dialog" onClick={(e) => e.stopPropagation()}>
-        <div className="sheet-top">
-          <h2>
-            {a.right ? "Right" : "Better"}: <SuitText text={shown} />
-          </h2>
-          <button className="close" aria-label="Close" onClick={onClose}>
-            ✕
+    <Sheet title={<>{a.right ? "Right" : "Better"}: <SuitText text={shown} /></>} onClose={onClose} className="puzzle-sheet">
+      {a.kind === "card" ? <CardAnswer a={a} fromDummy={fromDummy} /> : <CallAnswer a={a} />}
+      <p className="muted">{after(a)}</p>
+      <div className="puzzle-actions">
+        {a.right ? (
+          <button className="primary" onClick={onNext}>
+            {last ? "Done" : "Next"}
           </button>
-        </div>
-        {a.kind === "card" ? <CardAnswer a={a} fromDummy={fromDummy} /> : <CallAnswer a={a} />}
-        <p className="muted">{after(a)}</p>
-        <div className="puzzle-actions">
-          {a.right ? (
-            <button className="primary" onClick={onNext}>
-              {last ? "Done" : "Next"}
+        ) : (
+          <div className="row">
+            <button className="primary" onClick={onRetry}>
+              Try again
             </button>
-          ) : (
-            <div className="row">
-              <button className="primary" onClick={onRetry}>
-                Try again
-              </button>
-              <button onClick={onNext}>{last ? "Done" : "Next"}</button>
-            </div>
-          )}
-          <div className="puzzle-links">
-            <span>
-              {a.kind === "card" && (
-                <button className="link" onClick={onPlayOn}>
-                  Play on from here
-                </button>
-              )}
-              <button className="link" onClick={onAgain}>
-                Play this deal again
-              </button>
-            </span>
-            <span>
-              {onBoard && (
-                <button className="link" onClick={onBoard}>
-                  See the whole board
-                </button>
-              )}
-              {!a.right && !a.removed && (
-                <button className="link quiet" onClick={onRemove}>
-                  Don't show this again
-                </button>
-              )}
-            </span>
+            <button onClick={onNext}>{last ? "Done" : "Next"}</button>
           </div>
+        )}
+        <div className="puzzle-links">
+          <span>
+            {a.kind === "card" && (
+              <button className="link" onClick={onPlayOn}>
+                Play on from here
+              </button>
+            )}
+            <button className="link" onClick={onAgain}>
+              Play this deal again
+            </button>
+          </span>
+          <span>
+            {onBoard && (
+              <button className="link" onClick={onBoard}>
+                See the whole board
+              </button>
+            )}
+            {!a.right && !a.removed && (
+              <button className="link quiet" onClick={onRemove}>
+                Don't show this again
+              </button>
+            )}
+          </span>
         </div>
       </div>
-    </div>
+    </Sheet>
   );
 }

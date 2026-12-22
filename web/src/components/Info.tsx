@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import Sheet from "./Sheet";
 
 /** A small ⓘ button that opens a pop-up explaining how something is worked out. The pop-up goes on the page body,
  * so it sits above any sheet and a tap inside it never reaches a label or checkbox around the button.
@@ -29,17 +30,9 @@ export default function Info({ title, heading, children, onClose }: { title: str
       </button>}
       {open &&
         createPortal(
-          <div className="sheet-backdrop info-backdrop" onClick={close}>
-            <div className="sheet info-sheet" onClick={(e) => e.stopPropagation()}>
-              <div className="sheet-top">
-                <h2>{heading ?? title}</h2>
-                <button className="close" onClick={close} aria-label="Close">
-                  ✕
-                </button>
-              </div>
-              {children}
-            </div>
-          </div>,
+          <Sheet title={heading ?? title} onClose={close} className="info-sheet" backdrop="info-backdrop">
+            {children}
+          </Sheet>,
           document.body,
         )}
     </>

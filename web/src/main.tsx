@@ -1,6 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
+import Oops from "./components/Oops";
 import "./styles.css";
 
 // iPhone and iPad: when the keyboard opens, Safari scrolls the page under a sheet, and a text box's cursor is then
@@ -27,6 +28,8 @@ document.addEventListener("focusin", (e) => {
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <App />
+    <Oops>
+      <App />
+    </Oops>
   </StrictMode>,
 );

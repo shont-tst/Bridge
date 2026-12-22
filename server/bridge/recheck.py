@@ -23,11 +23,16 @@ from .game.review import bidding_review
 from .load import timings
 
 log = logging.getLogger("bridge.recheck")
-RULES = 3  # 1 = 2.72: compete in a known fit, bid a long suit again, double their game (bidding/conventions/general.py)
+RULES = 6  # 1 = 2.72: compete in a known fit, bid a long suit again, double their game (bidding/conventions/general.py)
 # 2: a penalty double is left in, not advanced as takeout (competitive.py); Blackwood asker places the contract
 #    after a double of the answer (slam.py)
 # 3: the takeout doubler bids again with a strong hand after partner's answer when they pass, and a takeout double
 #    over a weak two takes 12 with a singleton or void in their suit (competitive.py)
+# 4: responder jumps in a 7+ card suit of their own after their overcall when too weak for a new suit (competitive.py)
+# 5: a forcing cue bid at the 4 level or higher, doubled or not, and opener's 3NT after Jacoby 2NT are answered, not
+#    passed; no cue bid at the 5 level opposite a double (general.py, competitive.py); 1♠ (2♦) 4♣ is natural (slam.py)
+# 6: with 16-17 opposite a 1NT opening, responder invites slam after Stayman without a fit or a transfer with a 5-card
+#    major, and bids it with a 6-card major (notrump.py); after Stayman with a fit 4♣ asks for aces, not 4NT (slam.py)
 DONE = ("config", "cfg", "rules_recheck")
 PAUSE = 1.0  # seconds between boards that changed
 

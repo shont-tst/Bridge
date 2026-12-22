@@ -156,7 +156,7 @@ class Backups:
 
     def read(self, name: str) -> bytes:
         if not (NAME.match(name) or BEFORE.match(name)):  # a name, never a path
-            raise ValueError("no such backup")
+            raise ValueError("No such backup")
         return self.where.get(name)
 
     def restore(self, name: str, now: dt.datetime | None = None) -> tuple[int, str]:
@@ -196,11 +196,20 @@ class Backups:
             await asyncio.sleep(CHECK_EVERY)
 
 
+NOT_RESTORED = {"load"}  # the Load tab's history: most of a backup's records, and it says nothing about today's server
+
+
 def load(store: Store, doc: dict) -> int:
-    """Puts every record of a backup (as made by Backups.make) back into `store` -> how many."""
+    """Puts every record of a backup (as made by Backups.make) back into `store`, but for NOT_RESTORED -> how many."""
     n = 0
     for table, rows in doc["tables"].items():
+        if table in NOT_RESTORED:
+            continue
         for row in rows:
+            if table == "users" and row["pk"] == "gen":  # never back to before a Sign out other devices
+                now = store.get(table, row["pk"], row["rk"]) or {}
+                if now.get("gen", 0) > row["data"].get("gen", 0):
+                    continue
             store.put(table, row["pk"], row["rk"], row["data"])
             n += 1
     return n

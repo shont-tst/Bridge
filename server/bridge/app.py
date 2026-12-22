@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import copy
 import datetime as dt
 import html
 import json
@@ -12,35 +13,39 @@ import os
 import re
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from pathlib import Path
 from zoneinfo import ZoneInfo
 from urllib.parse import parse_qsl, unquote
 
+from anyio import from_thread
 from fastapi import Body, FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from .accounts import Accounts, AuthError, origin_for
+from .accounts import CONFIRM, Accounts, AuthError, origin_for
 from .bidding.conventions import BY_ID, convention_list, make_engine, requirements
 from .bidding.lessons import LEADS, LEADS_PAGE, LESSONS, SIGNALS, SIGNALS_PAGE, examples_for, lesson_list
-from .game.room import REMEMBERED, Room, Rooms, TableClosed, at as solver_at
+from .game.room import REMEMBERED, Room, Rooms, StorageDown, TableClosed, at as solver_at
+from .game.saved import check_board, check_name
 from .game.speed import bench as speed_bench
 from .game.second import fill_split
 from .game.table import auction_shown
 from .limits import Limiter, RateLimit, visitor
 from . import solver
 from .tutorial import card_tricks as tutorial_card_tricks
-from .admin import CONFIRM, OLD_AFTER_DAYS, TABLE_LIMIT_MAX, Admin, live, table_view
+from .admin import OLD_AFTER_DAYS, TABLE_LIMIT_MAX, Admin, live, table_view
 from .backups import Backups, pacific_today
 from .load import SAMPLE_EVERY, Load, machine, suggest_limit, timings as load_timings
 from .push import Push
 from .social import Social
-from .stats import history_from_facts, stats_from_facts
+from .stats import board_facts, history_from_facts, rebuild_part_scores, stats_from_facts
+from .errors import errors
 from .feedback import Feedback, clean_device, clean_report
 from .puzzles import KINDS, Puzzles
 from .game import rules
-from . import backfill, offline, recheck, site
+from . import backfill, idle, offline, recheck, site
 from .connector import Connector, OAuthError
 from .store import open_store
 
@@ -67,8 +72,17 @@ def table_counts() -> tuple[int, int]:
     return len(live_rooms), people
 
 
+# Threads for work off the event loop: bots, hints, reviews and storage. Nearly all of them only wait, for the solver or
+# for storage. Python's own number (5 on one processor) is soon taken up by reviews, and then bots, joining a table and
+# saving wait too: with 8 busy tables on one processor, 32 instead of 8 let bots play 3 times as many cards.
+THREADS = 32
+
+
 @asynccontextmanager
 async def lifespan(_app):
+    asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(THREADS, thread_name_prefix="work"))
+    errors.on_error = error_alert
+    errors.watch()
     try:  # addresses blocked on the Admin page
         limiter.blocked = (await asyncio.to_thread(store.get, "config", "cfg", "blocked") or {}).get("addresses", {})
     except Exception:
@@ -81,7 +95,10 @@ async def lifespan(_app):
     second = asyncio.create_task(backfill.run_all(accounts))
     # after a change of the bidding rules, saved boards' reviews are checked against them once (recheck.py)
     rules = asyncio.create_task(recheck.run(accounts)) if os.environ.get("BRIDGE_RULES_RECHECK", "1") != "0" else None
+    # extras for reviews that take minutes each (real play for costly calls), whenever the server has nothing else to do
+    spare = asyncio.create_task(idle.run(accounts))
     yield
+    spare.cancel()
     sampler.cancel()
     if speeds:
         speeds.cancel()
@@ -147,10 +164,17 @@ def version():
     return JSONResponse({"version": published_version()}, headers={"Cache-Control": "no-store"})
 
 
+def _bench_held() -> float:
+    """The speed check with spare-time work paused (solver.hold), so it times the server as a table finds it."""
+    with solver.hold():
+        return solver_at(solver.BOT, speed_bench)
+
+
 class SpeedCheck:
     """The server's time on the speed check a phone also runs (game/speed.py), so the app can tell whether Play
     locally thinks slower than the server would. It runs live, in the same line for the solver as every table's bots,
-    so a busy server answers with a slower time. One run at a time, and its answer is given for KEEP seconds.
+    so a busy server answers with a slower time; spare-time work (idle.py) pauses while it runs. One run at a time,
+    and its answer is given for KEEP seconds.
 
     Every run is written down for the Admin page's Load tab (load.py), so the server's speed can be followed over
     time: `daily()` runs it a few minutes after each start and once a day at a quiet hour (QUIET, Pacific)."""
@@ -170,7 +194,7 @@ class SpeedCheck:
         return await asyncio.shield(self._running)
 
     async def _measure(self, why: str) -> dict:
-        seconds = await asyncio.get_running_loop().run_in_executor(None, solver_at, solver.BOT, speed_bench)
+        seconds = await asyncio.get_running_loop().run_in_executor(None, _bench_held)
         out = {"seconds": seconds, "version": published_version()}
         self._last = (time.monotonic(), out)
         try:
@@ -263,19 +287,33 @@ def health(request: Request):
             "backup_error": backups.error}
 
 
-def alert_owner(text: str, url: str) -> None:
-    """A phone notification to the site's owner only (if they have notifications on), at most once a day (Pacific).
-    The day of the last one is kept in storage, so a deploy doesn't send another."""
+def alert_owner(text: str, url: str, kind: str = "limit_alert") -> None:
+    """A phone notification to the site's owner only (if they have notifications on), at most once a day (Pacific)
+    for each kind. The day of the last one is kept in storage, so a deploy doesn't send another."""
     try:
         today = pacific_today().isoformat()
-        if (store.get("config", "cfg", "limit_alert") or {}).get("day") == today:
+        if (store.get("config", "cfg", kind) or {}).get("day") == today:
             return
-        store.put("config", "cfg", "limit_alert", {"day": today, "at": time.time()})
+        store.put("config", "cfg", kind, {"day": today, "at": time.time()})
         owner = accounts.user(accounts.admin_id() or "")
         if owner:
             threading.Thread(target=push.send, args=(owner, site.app_name(), text, url), daemon=True).start()
     except Exception:  # an alert is a bonus; the player still gets their answer
         log.exception("couldn't alert the owner")
+
+
+_error_day = ""  # the day error_alert last tried, so an error while alerting can't set off another
+
+
+def error_alert() -> None:
+    """The server hit an error (errors.py, on whatever thread logged it): tell the owner, at most once a day."""
+    global _error_day
+    today = pacific_today().isoformat()
+    if not store.durable or _error_day == today:
+        return
+    _error_day = today
+    threading.Thread(target=alert_owner, daemon=True, args=(
+        "The server hit an error. Admin, Load says what.", (site.origin() or "") + "/", "error_alert")).start()
 
 
 def _chosen_settings(body: dict, authorization: str | None) -> tuple[dict, dict | None]:
@@ -330,6 +368,37 @@ def _nearly_full(in_use: int | None = None) -> bool:
     return limit >= 2 and (table_counts()[0] if in_use is None else in_use) >= limit - 1
 
 
+MAX_OPEN = 2  # tables one player, or one guest's address, can have open at once
+
+
+def _guests_only(room: Room) -> bool:
+    return not any(p.user for p in room.players.values())
+
+
+def _no_room_for(who: str, user: dict | None, opening: Room | None = None) -> str | None:
+    """Why this visitor can't open one more table, or None when they can. One visitor has at most MAX_OPEN, and tables
+    with only guests at them take up at most half of the Admin page's limit, so guests (who need no invite) can never
+    keep the players with accounts out. `opening`: a table made earlier that nobody has open, about to be joined."""
+    if accounts.is_admin(user):
+        return None
+    tables = [r for r in rooms.rooms.values() if r is not opening and live(r)]
+    if user:
+        mine = sum(any(p.user == user["id"] and p.connections for p in [*r.players.values(), *r.watchers.values()])
+                   for r in tables)
+        return TOO_MANY_OPEN if mine >= MAX_OPEN else None
+    guests = [r for r in tables if _guests_only(r)]
+    mine = sum(any(getattr(c, "who", None) == who for p in [*r.players.values(), *r.watchers.values()]
+                   for c in p.connections) for r in guests)
+    if limiter.enabled and mine >= MAX_OPEN:
+        return TOO_MANY_OPEN
+    if accounts.enabled and len(guests) >= max(1, admin.table_limit() // 2):
+        return "The tables for guests are all in use. Sign in, or try again in a few minutes."
+    return None
+
+
+TOO_MANY_OPEN = f"You already have {MAX_OPEN} tables open. Leave one first."
+
+
 def _new_room(request: Request, chosen: dict, user: dict | None, can_play_here: bool = False) -> Room:
     # the Admin page's table limit: past it the tables in play would slow down, so wait for one to finish. The owner
     # can always start one.
@@ -341,11 +410,17 @@ def _new_room(request: Request, chosen: dict, user: dict | None, can_play_here: 
     if in_use >= limit and not accounts.is_admin(user):
         load_timings.turned_away()
         alert_owner(f"Someone couldn't start a table: all {limit} are in use.", _origin(request).origin + "/")
-        raise HTTPException(503, f"All {limit} tables are in use right now. Please try again in a few minutes.")
+        raise HTTPException(503, f"All {limit} tables are in use right now. Try again in a few minutes.")
+    refused = _no_room_for(visitor(request.scope), user)
+    if refused:
+        if can_play_here and not user:
+            raise HTTPException(503, PLAY_HERE)
+        load_timings.turned_away()
+        raise HTTPException(503, refused)
     try:
         room = rooms.create(chosen)
     except RuntimeError:  # full: a flood of rooms, or far more players than this app expects
-        raise HTTPException(503, "The server is busy. Please try again in a few minutes.")
+        raise HTTPException(503, "The server is busy. Try again in a few minutes.")
     return room
 
 
@@ -365,6 +440,7 @@ def create_room(request: Request, body: dict | None = Body(None), authorization:
         try:
             room.start_tutorial(int(body["tutorial"]))
         except (TypeError, ValueError) as e:
+            rooms.rooms.pop(room.code, None)
             raise HTTPException(400, str(e))
     if body.get("practice"):  # Learn & practice in the home screen's menu: a table already on that practice
         try:
@@ -376,7 +452,7 @@ def create_room(request: Request, body: dict | None = Body(None), authorization:
 
 
 @app.post("/api/rooms/carry")
-def carry_back(body: dict = Body(...), authorization: str | None = Header(None)):
+def carry_back(request: Request, body: dict = Body(...), authorization: str | None = Header(None)):
     """A table the app played by itself while the server couldn't be reached comes back (bridge/local.py)."""
     snap, token = body.get("snap"), body.get("token")
     if not isinstance(snap, dict) or not isinstance(token, str):
@@ -388,6 +464,9 @@ def carry_back(body: dict = Body(...), authorization: str | None = Header(None))
             raise HTTPException(401, "Please sign in again")
     if body.get("here") is True and _nearly_full():  # it carries on on the device, which asks again later
         raise HTTPException(503, PLAY_HERE)
+    refused = _no_room_for(visitor(request.scope), user)
+    if refused:
+        raise HTTPException(503, PLAY_HERE if body.get("here") is True else refused)
     try:
         room = rooms.carry_back(snap, token, user["id"] if user else None)
     except TableClosed as exc:  # the app lets its copy go
@@ -395,10 +474,10 @@ def carry_back(body: dict = Body(...), authorization: str | None = Header(None))
     except ValueError as exc:
         raise HTTPException(400, str(exc))
     except RuntimeError:
-        raise HTTPException(503, "The server is busy. Please try again in a few minutes.")
+        raise HTTPException(503, "The server is busy. Try again in a few minutes.")
     if user:
         rooms.unpark(user["id"])
-    rooms._changed(room)
+    from_thread.run_sync(rooms._changed, room)  # saved from the server's loop, which this route runs outside of
     return {"code": room.code}
 
 
@@ -445,12 +524,17 @@ def offline_boards(body: dict = Body(...), authorization: str | None = Header(No
         if not isinstance(recs, list) or len(recs) > 20:
             raise HTTPException(400, f"{key}: a list of at most 20 boards")
         for rec in recs:
-            if not (isinstance(rec, dict) and isinstance(rec.get("board"), int) and isinstance(rec.get("hands"), dict)
-                    and isinstance(rec.get("finished_at"), (int, float))):
-                raise HTTPException(400, "that isn't a board")
-            with_ = rec.get("with")
-            rec = {**rec, "offline": True,
-                   "with": [w for w in with_ if isinstance(w, str)][:3] if isinstance(with_, list) else []}
+            try:
+                (check_board if key == "boards" else check_name)(rec)
+                with_ = rec.get("with")
+                rec = {**rec, "offline": True,
+                       "with": [w for w in with_ if isinstance(w, str)][:3] if isinstance(with_, list) else []}
+                if key == "boards":  # what My stats, the Admin page and the background jobs read from it
+                    trial = copy.deepcopy({**rec, "key": accounts.board_key(rec)})
+                    rebuild_part_scores([trial])
+                    board_facts(trial)
+            except Exception as exc:  # noqa: BLE001  whatever is wrong with it, it isn't kept
+                raise HTTPException(400, f"that isn't a board: {exc}"[:200])
             fn(user["id"], rec)
             saved += 1
     return {"saved": saved}
@@ -519,7 +603,8 @@ def register_options(request: Request, body: dict = Body(...)):
 
 @app.post("/api/auth/register/verify")
 def register_verify(request: Request, body: dict = Body(...)):
-    return accounts.register_verify(_origin(request), body.get("challenge_id", ""), body.get("credential") or {})
+    return accounts.register_verify(_origin(request), body.get("challenge_id", ""), body.get("credential") or {},
+                                    str(body.get("device") or ""))
 
 
 @app.post("/api/auth/login/options")
@@ -593,16 +678,57 @@ async def quit_my_table(body: dict = Body(...), authorization: str | None = Head
     return {"ok": True}
 
 
+def _face_id_given(authorization: str | None) -> tuple[dict, str]:
+    """The signed-in player and their token, when this phone gave Face ID again in the last few minutes."""
+    user = _signed_in(authorization)
+    token = (authorization or "").removeprefix("Bearer ").strip()
+    if not accounts.is_confirmed(token):
+        raise HTTPException(403, CONFIRM)
+    return user, token
+
+
+@app.post("/api/me/confirm/options")
+def confirm_options(request: Request, authorization: str | None = Header(None)):
+    return accounts.confirm_options(_signed_in(authorization), _origin(request))
+
+
+@app.post("/api/me/confirm/verify")
+def confirm_verify(request: Request, body: dict = Body(...), authorization: str | None = Header(None)):
+    user = _signed_in(authorization)
+    used = accounts.confirm_verify(user, _origin(request), body.get("challenge_id", ""), body.get("credential") or {})
+    accounts.confirm((authorization or "").removeprefix("Bearer ").strip(), used)
+    return {"ok": True}
+
+
 @app.post("/api/me/device-link")
 def device_link(authorization: str | None = Header(None)):
-    return {"code": accounts.make_device_link(_signed_in(authorization))}
+    return {"code": accounts.make_device_link(_face_id_given(authorization)[0])}
+
+
+@app.get("/api/me/passkeys")
+def my_passkeys(authorization: str | None = Header(None)):
+    return accounts.passkeys(_signed_in(authorization))
+
+
+@app.post("/api/me/passkeys/remove")
+def remove_passkey(body: dict = Body(...), authorization: str | None = Header(None)):
+    """Takes a passkey off the account and signs out every other device; this phone gets a new token."""
+    user, token = _face_id_given(authorization)
+    fresh = accounts.remove_passkey(user, token, str(body.get("id", "")), _endpoint(body))
+    return {"token": fresh, "user": accounts.public(user), "passkeys": accounts.passkeys(user)}
+
+
+def _endpoint(body: dict | None) -> str | None:
+    """This phone's own address for notifications, when the app says it has one."""
+    e = (body or {}).get("endpoint")
+    return e if isinstance(e, str) else None
 
 
 @app.post("/api/me/sign-out-others")
-def sign_out_others(authorization: str | None = Header(None)):
+def sign_out_others(body: dict | None = Body(None), authorization: str | None = Header(None)):
     """Every other phone signed in to this account is signed out (a lost or sold phone); this one stays in."""
     user = _signed_in(authorization)
-    return {"token": accounts.sign_out_others(user), "user": accounts.public(user)}
+    return {"token": accounts.sign_out_others(user, _endpoint(body)), "user": accounts.public(user)}
 
 
 @app.post("/api/me/notify")
@@ -617,6 +743,15 @@ def add_push(body: dict = Body(...), authorization: str | None = Header(None)):
     user = _signed_in(authorization)
     accounts.add_push(user, body.get("subscription"))
     return accounts.public(user)
+
+
+@app.post("/api/me/push/stop")
+def stop_push(body: dict = Body(...), authorization: str | None = Header(None)):
+    """This phone signs out: no more notifications for this account on it. The player's other phones keep theirs."""
+    user = _signed_in(authorization)
+    if _endpoint(body):
+        accounts.drop_push(user["id"], _endpoint(body))
+    return {"ok": True}
 
 
 @app.get("/api/me/tutorial")
@@ -658,13 +793,18 @@ def my_puzzles(authorization: str | None = Header(None)):
 def start_puzzles(request: Request, body: dict | None = Body(None), authorization: str | None = Header(None)):
     """A table for Your mistakes, at the first puzzle waiting: the app joins it like any table. `kind` in the body
     (puzzles.KINDS) practices only that kind, `rule` (game/rules.py) only cards that broke that rule of thumb; left
-    out, every kind."""
+    out, every kind. `week` opens the weekly note's practice instead (puzzles.week)."""
     user = _signed_in(authorization)
     chosen, _ = _chosen_settings({}, authorization)
     kind = (body or {}).get("kind") if isinstance(body, dict) else None
     rule = (body or {}).get("rule") if isinstance(body, dict) else None
-    queue = puzzles.queue(user["id"], kinds={kind} if kind in KINDS else None,
-                          rule=rule if rule in rules.RULES else None)
+    title = None
+    if isinstance(body, dict) and body.get("week"):  # the weekly note's practice (weekly.py)
+        week = puzzles.week(user["id"])
+        queue, title = (week or {}).get("queue") or [], "This week"
+    else:
+        queue = puzzles.queue(user["id"], kinds={kind} if kind in KINDS else None,
+                              rule=rule if rule in rules.RULES else None)
     for pos, pid in enumerate(queue):
         spec = puzzles.spec(user["id"], pid)
         if spec:
@@ -673,7 +813,7 @@ def start_puzzles(request: Request, body: dict | None = Body(None), authorizatio
         raise HTTPException(404, "No mistakes waiting right now.")
     room = _new_room(request, chosen, user)
     try:
-        room.start_replay(spec, queue, pos, user["id"])
+        room.start_replay(spec, queue, pos, user["id"], title)
     except (TypeError, ValueError, KeyError) as e:
         rooms.rooms.pop(room.code, None)
         raise HTTPException(400, f"That puzzle can't be set up: {e}")
@@ -693,7 +833,7 @@ def board(key: str, authorization: str | None = Header(None)):
     user = _signed_in(authorization)
     rec = accounts.board(user["id"], key)
     if not rec:
-        raise HTTPException(404, "no such board")
+        raise HTTPException(404, "No such board")
     fill_split(rec)  # second tables played before the bidding and play shares were kept
     rules.tag(rec)  # boards reviewed before rules of thumb were tagged: the review's Rule links
     # the auction with each call's meaning, as at the table, for the review's Auction pull-down
@@ -749,9 +889,16 @@ async def friend_remove(body: dict = Body(...), authorization: str | None = Head
 @app.post("/api/play/invite")
 async def play_invite(request: Request, body: dict = Body(...), authorization: str | None = Header(None)):
     user = await asyncio.to_thread(_signed_in, authorization)
-    room = await rooms.aget(str(body.get("room", "")))
+    who = visitor(request.scope)  # wrong codes count here as they do for joining (play_ws)
+    if limiter.too_many_misses(who):
+        raise HTTPException(429, "Too many wrong table codes. Wait an hour and try again.")
+    try:
+        room = await rooms.find(str(body.get("room", "")))
+    except StorageDown:
+        raise HTTPException(503, "The server can't reach its storage. Try again in a minute.")
     if not room:
-        raise HTTPException(404, "no such room")
+        limiter.missed_code(who)
+        raise HTTPException(404, "No such table")
     try:
         return await social.invite(user, str(body.get("friend", "")), room.code, _origin(request).origin)
     except ValueError as exc:
@@ -842,7 +989,8 @@ def admin_load(days: int = 7, authorization: str | None = Header(None)):
     _admin(authorization)
     live_now, people = table_counts()
     return {"rows": load.rows(max(1, min(days, 30))), "limit": admin.table_limit(), "every": SAMPLE_EVERY,
-            "now": {"tables": live_now, "people": people}, "machine": machine(), "speed": load.speeds()}
+            "now": {"tables": live_now, "people": people}, "machine": machine(), "speed": load.speeds(),
+            "waiting": dict(idle.waiting), "errors": errors.summary()}
 
 
 @app.post("/api/admin/tables/limit")
@@ -861,6 +1009,8 @@ async def admin_close_table(body: dict = Body(...), authorization: str | None = 
     user = await asyncio.to_thread(_admin, authorization)
     code = str(body.get("code", "")).upper()
     room = await asyncio.to_thread(rooms.close, code)
+    if room and room.on_change:
+        room.on_change(room)  # a board it hadn't saved yet still goes to its players
     if room:
         for p in [*room.players.values(), *room.watchers.values()]:
             for send in list(p.connections):
@@ -936,7 +1086,7 @@ def admin_download_backup(name: str, authorization: str | None = Header(None)):
     try:
         data = backups.read(name)
     except Exception:
-        raise HTTPException(404, "no such backup")
+        raise HTTPException(404, "No such backup")
     admin.log(user, "Downloaded a backup", name)
     return Response(data, media_type="application/gzip",
                     headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"})
@@ -1138,13 +1288,18 @@ async def play_ws(ws: WebSocket, code: str):
     who = visitor(ws.scope)
     if limiter.too_many_misses(who):
         await ws.send_json({"type": "error", "fatal": True,
-                            "message": "Too many wrong table codes. Please wait an hour and try again."})
+                            "message": "Too many wrong table codes. Wait an hour and try again."})
         await ws.close()
         return
-    room = await rooms.aget(code)
+    try:
+        room = await rooms.find(code)
+    except StorageDown:  # it may well still be there: not fatal, so the app keeps trying
+        await ws.send_json({"type": "error", "message": "The server can't reach its storage. Trying again…"})
+        await ws.close()
+        return
     if room is None:
         limiter.missed_code(who)
-        # rooms live in memory, so a restart (each deploy) ends them: tell the phone to stop retrying
+        # nowhere to be found, so retrying can't help: tell the phone to stop
         await ws.send_json({"type": "error", "message": f"Room {code.upper()} has ended", "fatal": True})
         await ws.close()
         return
@@ -1169,6 +1324,12 @@ async def play_ws(ws: WebSocket, code: str):
             await ws.close()
             return
         user = await asyncio.to_thread(accounts.user_for, hello.get("auth")) if hello.get("auth") else None
+        # opening a table nobody has open counts as one more in use; joining people already there doesn't
+        refused = None if live(room) or (not user and not _guests_only(room)) else _no_room_for(who, user, room)
+        if refused:  # not fatal: the app keeps trying, and gets in once there's room
+            await send({"type": "error", "message": refused})
+            await ws.close()
+            return
         try:
             seat, token = room.join(user["name"] if user else str(hello.get("name", ""))[:24], hello.get("token"),
                                     hello.get("seat"), user["id"] if user else None)
@@ -1196,6 +1357,7 @@ async def play_ws(ws: WebSocket, code: str):
                 except Exception:
                     pass
         send.device = device
+        send.who = None if user else who
         send.carry = bool(hello.get("carry"))  # the app keeps the table to carry on offline (Room.carriable)
         send.helper = bool(hello.get("helper"))  # works out its player's own hints, odds and second table (offload.py)
         me.connections.add(send)
@@ -1235,7 +1397,7 @@ async def play_ws(ws: WebSocket, code: str):
             try:
                 if msg.get("type") == "hint":
                     if seat is None:
-                        raise ValueError("take a seat to play")
+                        raise ValueError("Take a seat to play")
                     # worked out on the side, so a card played while it thinks is still read straight away
                     if hinting is None or hinting.done():
                         hinting = asyncio.create_task(send_hint(room, seat, send))

@@ -33,6 +33,14 @@ export default function DeviceSettings({ prefs, onPrefs }: { prefs: Prefs; onPre
           <span className="muted">Spades black, hearts red, diamonds blue, clubs green.</span>
         </span>
       </label>
+      <label className="toggle">
+        <input type="checkbox" checked={prefs.reviewAll} onChange={(e) => onPrefs({ reviewAll: e.target.checked })} />
+        <span>
+          <strong>Close calls in review</strong>
+          <br />
+          <span className="muted">Also list close calls and unlucky cards, not just mistakes.</span>
+        </span>
+      </label>
       <WhereItRuns />
     </>
   );

@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import json
 import time
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from .bidding.conventions import BY_ID
 from .bidpath import add_outcomes, verdict
@@ -18,11 +20,12 @@ from .core.board import is_vulnerable
 from .core.cards import partner
 from .core.par import par as par_from_tricks
 from .core.scoring import duplicate_score
-from .game.second import fill_split
+from .game.second import fill_split, imps_of
 from .patterns import costly_cards, lead_info
 from .puzzles import spots
 
 CALIBRATION = Path(__file__).resolve().parent / "bots" / "calibration.json"
+PACIFIC = ZoneInfo("America/Los_Angeles")  # the days on the trend line, as everywhere else in the app
 LEVEL_BOARDS = 40  # the level is worked out from this many recent hands
 LEVEL_MIN = 20  # and shown only once there are this many
 
@@ -68,8 +71,7 @@ def board_facts(rec: dict) -> dict:
     review = rec.get("review") or {}
     # the same deal played again with a level 10 bot in this seat, in IMPs for the player (game/second.py)
     second = ((fill_split(rec).get("review") or {}).get("second") or {}).get(seat) or {}
-    out["second_imps"] = second.get("imps")
-    out["second_bidding"], out["second_play"] = second.get("bidding_imps"), second.get("play_imps")
+    out["second_imps"], out["second_bidding"], out["second_play"] = imps_of(second)  # averaged once replayed
     off = [b for b in review.get("bidding") or [] if b.get("seat") == seat and not b.get("minor")]
     out["off_system"] = [b.get("convention") for b in off]
     out["off_system_own"] = [b.get("convention") for b in off if b.get("index") not in asked_calls]
@@ -106,6 +108,8 @@ def board_facts(rec: dict) -> dict:
         return out
     declarer = c["declarer"]
     out["role"] = "declarer" if declarer == seat else "dummy" if partner(declarer) == seat else "defender"
+    if out["role"] == "dummy" and declarer in (rec.get("bots") or []) and seat not in rec["bots"]:
+        out["role"] = "declarer"  # a bot partner declared, so the player played both hands (Table.controller_of)
     play = review.get("play")
     if play and out["role"] != "dummy":
         cards = play.get("cards") or []
@@ -288,7 +292,7 @@ def trend(facts: list[dict], days: int) -> list[dict]:
     by_day: dict[str, list[int]] = {}
     for f in facts:
         if f["par"] is not None:
-            day = time.strftime("%Y-%m-%d", time.localtime(f["at"]))
+            day = datetime.fromtimestamp(f["at"], PACIFIC).strftime("%Y-%m-%d")
             by_day.setdefault(day, []).append(f.get("score_for_par", f["score"]) - f["par"])
     return [{"day": d, "vs_par": round(sum(v) / len(v)), "boards": len(v)} for d, v in sorted(by_day.items())][-days:]
 

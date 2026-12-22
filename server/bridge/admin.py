@@ -11,14 +11,9 @@ import json
 import secrets
 import time
 
-from webauthn import generate_authentication_options, options_to_json, verify_authentication_response
-from webauthn.helpers import base64url_to_bytes
-from webauthn.helpers.structs import PublicKeyCredentialDescriptor, UserVerificationRequirement
-
-from .accounts import Accounts, AuthError, Origin
+from .accounts import CONFIRM_LIFE, Accounts, Origin
 from .store import Store
 
-CONFIRM_LIFE = 5 * 60
 SIGN_UP_FRIEND_GAP = 60  # seconds: an invite link makes the two friends right as the account is made
 OLD_AFTER_DAYS = 365  # an account nobody has used for this long counts as old
 LOG_KEEP = 500
@@ -28,7 +23,6 @@ NOTICE_MAX = 300
 # it runs on (load.suggest_limit).
 TABLE_LIMIT = 4
 TABLE_LIMIT_MAX = 100
-CONFIRM = "Please confirm with Face ID"  # the page asks for Face ID when an answer says this
 
 
 class Admin:
@@ -42,28 +36,10 @@ class Admin:
 
     # --- Face ID again, for anything that removes or puts back data ------------------------------------
     def confirm_options(self, user: dict, origin: Origin) -> dict:
-        creds = [PublicKeyCredentialDescriptor(id=base64url_to_bytes(c["id"]))
-                 for c in self.accounts._creds_of(user["id"])]
-        opts = generate_authentication_options(rp_id=origin.rp_id, allow_credentials=creds,
-                                               user_verification=UserVerificationRequirement.REQUIRED)
-        cid = self.accounts._challenge("admin", opts.challenge, user=user["id"])
-        return {"challenge_id": cid, "options": json.loads(options_to_json(opts))}
+        return self.accounts.confirm_options(user, origin, "admin")
 
     def confirm_verify(self, user: dict, origin: Origin, cid: str, credential: dict) -> None:
-        ch = self.accounts._take_challenge(cid, "admin")
-        cred_id = str(credential.get("id", ""))
-        stored = self.store.get("creds", "c", cred_id)
-        if ch.get("user") != user["id"] or not stored or stored.get("user") != user["id"]:
-            raise AuthError("That wasn't your passkey")
-        try:
-            v = verify_authentication_response(
-                credential=credential, expected_challenge=ch["challenge"], expected_rp_id=origin.rp_id,
-                expected_origin=origin.origin, credential_public_key=base64url_to_bytes(stored["key"]),
-                credential_current_sign_count=stored["count"], require_user_verification=True)
-        except Exception as exc:
-            raise AuthError("Face ID didn't go through. Please try again.") from exc
-        stored["count"] = v.new_sign_count
-        self.store.put("creds", "c", cred_id, stored)
+        self.accounts.confirm_verify(user, origin, cid, credential, "admin")
         self.confirmed[user["id"]] = time.time() + CONFIRM_LIFE
 
     def is_confirmed(self, user: dict) -> bool:
@@ -86,6 +62,7 @@ class Admin:
         out = []
         users = self.accounts.all_users()
         sep = self._separation(users, self._pairs(users))
+        gens = {uid: g.get("gen", 0) for uid, g in self.store.query("users", "gen")}  # Accounts.gen, all at once
         for u in users:
             links = self.accounts.links(u["id"])
             out.append({"id": u["id"], "name": u["name"], "friend_code": u.get("friend_code"),
@@ -98,7 +75,8 @@ class Admin:
                         # AI coach: the apps connected now, and the last call that pulled their data (connector.py)
                         "ai_apps": sorted(({"app": g.get("app") or "AI app", "used": g.get("used")}
                                            for _, g in self.store.query("aigrants", u["id"])
-                                           if g.get("gen", 0) == u.get("gen", 0)), key=lambda a: a["app"]),
+                                           if g.get("gen", 0) == max(gens.get(u["id"], 0), u.get("gen", 0))),
+                                          key=lambda a: a["app"]),
                         "ai_used": u.get("ai_used")})
         return sorted(out, key=lambda p: -(p["last_seen"] or 0))
 

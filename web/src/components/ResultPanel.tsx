@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { SEAT_NAME, compass, contractLabel, isRed, parLabel, signed } from "../cards";
+import { SEAT_NAME, compass, contractLabel, isRed, overUnder, parLabel, signed } from "../cards";
 import Suit from "./Suit";
 import type { BoardResult, Seat } from "../types";
 import Hand from "./Hand";
@@ -58,7 +58,7 @@ export default function ResultPanel({ result, me, nameOf, onNext, canNext, nextL
       <h2>{title ?? `Board ${result.board}`}</h2>
       <div className="big">
         <SuitText text={contractLabel(c)} />
-        {c && <span> {made === 0 ? "=" : signed(made)}</span>}
+        {c && <span> {overUnder(made)}</span>}
       </div>
       <div className={`score ${mine >= 0 ? "plus" : "minus"}`}>
         {signed(mine)} {watching ? `for ${me === "N" || me === "S" ? "North–South" : "East–West"}` : "for you"}
@@ -79,7 +79,7 @@ export default function ResultPanel({ result, me, nameOf, onNext, canNext, nextL
           // rubber: par in words, with how this board compares, both counting a game as par does and the part
           // scores below the line towards it
           <>
-            {parCodes?.length ? <SuitText text={parLabel(parCodes)} /> : "Pass it out"}
+            {parCodes?.length ? <SuitText text={parLabel(parCodes)} /> : "Passed out"}
             {partNote(ours, theirs, watching)}. <b>{parVerdict(sign * rubber.score_ns - parMine, watching)}</b>
           </>
         ) : dd?.par_score_ns !== undefined ? (

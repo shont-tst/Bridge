@@ -373,7 +373,7 @@ class LocalHost:
         try:
             if msg.get("type") == "hint":
                 if seat is None:
-                    raise ValueError("take a seat to play")
+                    raise ValueError("Take a seat to play")
                 # worked out on the side, as on the server, so the table keeps answering (a card, a ping) meanwhile
                 busy = self.hinting.get(conn)
                 if busy is None or busy.done():

@@ -1,5 +1,5 @@
 import { SUIT_SYMBOL, callLabel, handPoints, partnerOf, pointsNeeded } from "../cards";
-import type { AuctionEntry, Seat } from "../types";
+import type { AuctionEntry, Meaning, Seat } from "../types";
 import SuitText from "./SuitText";
 
 /** A strain both partners have bid naturally, or partner's natural major when you hold three of it. */
@@ -13,9 +13,10 @@ export function findFit(auction: AuctionEntry[], me: Seat, cards: string[]): str
   return theirs.find((s) => (s === "H" || s === "S") && cards.filter((c) => c[0] === s).length >= 3) ?? null;
 }
 
-/** What partner's calls have shown, in HCP: the overlap of their ranges, or the latest if they don't overlap. */
+/** What partner's calls have shown, in HCP (a raise in points, counting short suits): the overlap of their ranges, or the latest if they don't overlap. */
 export function partnerRange(auction: AuctionEntry[], me: Seat): [number, number] | null {
-  const ranges = auction.filter((e) => e.seat === partnerOf(me) && e.meaning.hcp).map((e) => e.meaning.hcp!);
+  const shown = (m: Meaning) => (m.points && (m.points[0] > 0 || m.points[1] < 37) ? m.points : m.hcp);
+  const ranges = auction.filter((e) => e.seat === partnerOf(me) && e.meaning.hcp).map((e) => shown(e.meaning)!);
   if (!ranges.length) return null;
   const lo = Math.max(...ranges.map((r) => r[0]));
   const hi = Math.min(...ranges.map((r) => r[1]));

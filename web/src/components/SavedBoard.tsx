@@ -6,6 +6,7 @@ import { replaySpec } from "../replay";
 import AuctionView from "./AuctionView";
 import PlayView from "./PlayView";
 import ResultPanel from "./ResultPanel";
+import BackLink from "./BackLink";
 
 /** A board saved to the account, as /api/me/boards/{key} sends it. */
 export type SavedRecord = BoardResult & {
@@ -64,9 +65,7 @@ export function SavedBoardPage({ account, boardKey, back, onClose }: {
   return (
     <div className="stats-page">
       <div className="stats-top board-nav">
-        <button className="link" onClick={onClose}>
-          ‹ {back}
-        </button>
+        <BackLink to={back} onClick={onClose} />
       </div>
       {err && <p className="error">{err}</p>}
       {rec && <SavedBoardPanel rec={rec} seat={rec.seat ?? "S"} title={`Board ${rec.board}${when ? ` · ${when}` : ""}`} />}

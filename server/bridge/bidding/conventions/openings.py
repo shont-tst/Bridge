@@ -82,12 +82,12 @@ weak_two_rules = [
 ]
 
 preempt_rules = [
-    Rule("Three-level pre-empt", opening_position, ["3C", "3D", "3H", "3S"], _preempt_ok(3),
-         lambda ctx, c: shows(f"Pre-empt: 5-10 HCP, good 7-card {c[1]} suit", (5, 10),
+    Rule("Three-level preempt", opening_position, ["3C", "3D", "3H", "3S"], _preempt_ok(3),
+         lambda ctx, c: shows(f"Preempt: 5-10 HCP, good 7-card {c[1]} suit", (5, 10),
                               **{c[1]: (7, 7)}),
          priority=70),
-    Rule("Four-level pre-empt", opening_position, ["4C", "4D", "4H", "4S"], _preempt_ok(4),
-         lambda ctx, c: shows(f"Pre-empt: 5-10 HCP, 8+ {c[1]}", (5, 11), **{c[1]: 8}),
+    Rule("Four-level preempt", opening_position, ["4C", "4D", "4H", "4S"], _preempt_ok(4),
+         lambda ctx, c: shows(f"Preempt: 5-10 HCP, 8+ {c[1]}", (5, 11), **{c[1]: 8}),
          priority=71),
 ]
 
@@ -102,6 +102,6 @@ WEAK_TWOS = Convention(
     weak_two_rules)
 
 PREEMPTS = Convention(
-    "preempts", "Three- and four-level pre-empts",
+    "preempts", "Three- and four-level preempts",
     "Good seven-card suit, 5-10 HCP: open at the three level (eight cards: four level).",
     preempt_rules)

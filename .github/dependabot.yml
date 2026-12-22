@@ -1,7 +1,7 @@
 # Dependabot opens pull requests for security fixes only (that is switched on in the repository's settings, with
 # grouped security updates). Ordinary version updates are not opened as pull requests (open-pull-requests-limit: 0):
 # the monthly update round, a scheduled Claude task, brings everything to its newest release within the same major
-# version in one tested publish, which saves Actions minutes. The entries below stay so Dependabot knows where the
+# version that has been out 14 days, in one tested publish, which saves Actions minutes. The entries below stay so Dependabot knows where the
 # libraries are, and so the limit can be raised again.
 # server/requirements.txt is made from server/requirements.in by pip-compile (and requirements-dev.txt from
 # requirements-dev.in).

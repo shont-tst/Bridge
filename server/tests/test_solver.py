@@ -93,3 +93,30 @@ def test_a_cancelled_job_stops_at_the_next_piece(monkeypatch):
 def test_big_batches_go_in_pieces():
     out = solver.solve_all_boards([_deal()] * (solver.CHUNK + 1))
     assert len(out) == solver.CHUNK + 1
+
+
+def test_spare_time_work_waits_for_a_hold_and_for_quiet(monkeypatch):
+    """Spare-time (IDLE) solver calls don't start while the speed check holds the server, or right after a more
+    urgent call, so their thinking doesn't slow what's being timed or played."""
+    import threading
+    import time
+    from bridge import solver
+    monkeypatch.setenv("BRIDGE_SOLVER_IN_PROCESS", "1")
+    monkeypatch.setattr(solver, "QUIET", 0.3)
+    monkeypatch.setattr(solver, "_last_urgent", 0.0)
+    ran = []
+
+    def spare():
+        with solver.job(solver.Job(solver.IDLE)):
+            solver._run(lambda: ran.append(time.monotonic()))
+
+    with solver.hold():
+        t = threading.Thread(target=spare)
+        t.start()
+        time.sleep(0.6)
+        assert not ran  # held
+        with solver.job(solver.Job(solver.BOT)):
+            solver._run(lambda: None)  # an urgent call just now
+        released = time.monotonic()
+    t.join(5)
+    assert ran and ran[0] - released >= 0.25  # waited for QUIET after the urgent call

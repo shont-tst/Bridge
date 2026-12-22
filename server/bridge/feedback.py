@@ -67,6 +67,15 @@ def odds_text(x: dict) -> str:
     return f"; {name}: it worked {o['played']}% of {o['samples']} layouts, {card_text(o['best'])} {o['best_pct']}%"
 
 
+def later_text(x: dict) -> str:
+    """When the other side handed some of a costly card's tricks back later (game/review.py `_gave_back_later`)."""
+    lb = x.get("later_back")
+    if not lb:
+        return ""
+    n = lb.get("tricks") or x["lost"] - (x.get("back") or 0)
+    return f"; {SEAT_NAME[lb['seat']]} gave {n} back at trick {lb['trick']} with {card_text(lb['card'])}"
+
+
 def about_details(b: dict) -> str:
     """The board behind feedback sent from the table, for its GitHub issue: enough to replay it. A report on one
     call (Room.bid_report) also names the call and its rule, and marks it in the auction."""
@@ -107,7 +116,7 @@ def about_details(b: dict) -> str:
             better = ", ".join(card_text(c) for c in x.get("best") or [])
             out += (f"**Review, trick {x['trick']}:** {SEAT_NAME[x['seat']]} played {card_text(x['card'])}, cost "
                     f"{x['lost']} trick{'s' if x['lost'] > 1 else ''} with all cards seen" + (f" (better {better})" if better else "")
-                    + odds_text(x) + (f"; {x['back']} given straight back" if x.get("back") else "") + "\n")
+                    + odds_text(x) + (f"; {x['back']} given straight back" if x.get("back") else "") + later_text(x) + "\n")
     play = b.get("play") or []
     tricks = [" ".join(f"{s}:{card_text(c)}" for s, c in play[i:i + 4]) for i in range(0, len(play), 4)]
     return (out + f"**Board:** {b['board']} · dealer {SEAT_NAME[b['dealer']]} · vulnerable {b['vulnerability']} · "
@@ -146,6 +155,16 @@ def _seat(v) -> str:
     if v not in _SEATS:
         raise ValueError("bad seat")
     return v
+
+
+def _later(v) -> dict | None:
+    """A costly card's `later_back`, from a device: the card, seats, trick and tricks only. It's a note, so a bad one
+    is dropped rather than refusing the report."""
+    try:
+        return {"card": _card(v.get("card")), "by": _seat(v.get("by")), "seat": _seat(v.get("seat")),
+                "trick": _int(v.get("trick"), 1, 13), "tricks": _int(v.get("tricks") or 1, 1, 13)}
+    except (AttributeError, ValueError):
+        return None
 
 
 DEVICE_KEYS = ("device", "speed", "where", "engine", "game", "background", "jobs", "hint", "last_hint", "heard", "connection", "errors", "problems_today", "self_check")
@@ -223,6 +242,7 @@ def _clean_report(b) -> dict:
             cards.append({"trick": _int(x.get("trick"), 1, 13), "seat": _seat(x.get("seat")), "by": _text(x.get("by"), 24),
                           "card": _card(x.get("card")), "lost": _int(x.get("lost"), 0, 13),
                           "best": [_card(y) for y in (x.get("best") or [])[:13]], "back": _int(x.get("back") or 0, 0, 13),
+                          "later_back": _later(x.get("later_back")),
                           "odds": {"played": _int(o.get("played"), 0, 100), "samples": _int(o.get("samples"), 0),
                                    "best": _card(o.get("best")), "best_pct": _int(o.get("best_pct"), 0, 100), "guess": bool(o.get("guess"))} if o else None})
         out["review"] = {"calls": [{"index": _int(x.get("index"), 0, len(calls) - 1), "seat": _seat(x.get("seat")),
@@ -280,7 +300,7 @@ class Feedback:
             raise ValueError("unknown status")
         rec = self.store.get("feedback", "f", key)
         if not rec:
-            raise ValueError("no such suggestion")
+            raise ValueError("No such suggestion")
         rec["status"] = status
         self.store.put("feedback", "f", key, rec)
         self._sync_issue(rec, status)
